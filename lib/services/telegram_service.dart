@@ -33,11 +33,13 @@ class UploadPartResult {
   final int msgId;
   final int size;
   final String? encryptionIv;
+  final String? fileId;
 
   const UploadPartResult({
     required this.msgId,
     required this.size,
     this.encryptionIv,
+    this.fileId,
   });
 }
 

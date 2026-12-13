@@ -9,6 +9,7 @@ import 'dpapi_service.dart';
 class ConfigStore {
   static const List<String> _secretKeys = <String>[
     'apiHash',
+    'botToken',
     'session',
     'encryptionKey',
   ];
@@ -81,8 +82,13 @@ class ConfigStore {
   }
 
   // Typed convenience accessors
+  String get authMode =>
+      (_data['authMode'] as String?) == 'bot' ? 'bot' : 'tdlib';
   String get apiId => (_data['apiId'] as String?) ?? '';
   String get apiHash => (_data['apiHash'] as String?) ?? '';
+  String get botToken => (_data['botToken'] as String?) ?? '';
+  String get botChannelId => (_data['botChannelId'] as String?) ?? '';
+  String get botApiBaseUrl => (_data['botApiBaseUrl'] as String?) ?? '';
   String get session => (_data['session'] as String?) ?? '';
   String get driveLetter => (_data['driveLetter'] as String?) ?? 'T';
   int get cacheSizeGb => (_data['cacheSizeGb'] as num?)?.toInt() ?? 10;
@@ -102,6 +108,7 @@ class ConfigStore {
       ((_data['syncIntervalMinutes'] as num?)?.toInt() ?? 15).clamp(5, 1440);
   String get syncDailyTime => (_data['syncDailyTime'] as String?) ?? '03:00';
   int? get lastBackupMsgId => (_data['lastBackupMsgId'] as num?)?.toInt();
+  String? get lastBackupFileId => _data['lastBackupFileId'] as String?;
   String? get skippedUpdateVersion => _data['skippedUpdateVersion'] as String?;
 
   Map<String, dynamic>? get channel {

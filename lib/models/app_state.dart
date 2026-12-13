@@ -13,7 +13,7 @@ enum AuthStatus {
   mounted,
 }
 
-/// Signed-in Telegram user profile summary.
+/// Signed-in Telegram user or bot profile summary.
 class TelegramUser {
   final int id;
   final String name;
@@ -103,9 +103,13 @@ class UpdateBannerInfo {
 class AppState {
   final AuthStatus status;
   final bool offlineRetrying;
+  final String authMode; // 'tdlib' | 'bot'
   final TelegramUser? user;
   final bool hasApiKey;
   final String? apiId;
+  final bool hasBotCredentials;
+  final String? botChannelId;
+  final String? botApiBaseUrl;
   final String? qrLink;
   final int? qrExpiresAt;
   final String channelTitle;
@@ -134,9 +138,13 @@ class AppState {
   const AppState({
     this.status = AuthStatus.disconnected,
     this.offlineRetrying = false,
+    this.authMode = 'tdlib',
     this.user,
     this.hasApiKey = false,
     this.apiId,
+    this.hasBotCredentials = false,
+    this.botChannelId,
+    this.botApiBaseUrl,
     this.qrLink,
     this.qrExpiresAt,
     this.channelTitle = 'OryvexDrive',
@@ -165,4 +173,6 @@ class AppState {
 
   bool get isLoggedIn =>
       status == AuthStatus.connected || status == AuthStatus.mounted;
+
+  bool get isBotMode => authMode == 'bot';
 }

@@ -7,7 +7,9 @@ import '../models/app_state.dart';
 import '../services/engine_controller.dart';
 import '../theme/app_theme.dart';
 
-/// Authentication flow supporting API key setup, auto-reconnect, QR Code, Phone + Code, and 2FA.
+/// Authentication flow supporting 2 connection ways:
+/// - Way 1 (Default): TDLib MTProto (`api_id` + `api_hash`, QR / Phone + 2FA, 1.9 GB parts).
+/// - Way 2 (Telegram Bot): `@BotFather` token + private channel (no `api_id` needed, 19 MB parts).
 class LoginScreen extends StatefulWidget {
   final EngineController controller;
 
@@ -24,11 +26,23 @@ class _LoginScreenState extends State<LoginScreen> {
   final _codeCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
 
+  final _botTokenCtrl = TextEditingController();
+  final _botChannelCtrl = TextEditingController();
+  final _botApiBaseCtrl = TextEditingController();
+
+  bool _useBotWay = false;
+  bool _botFieldsInitialized = false;
   bool _usePhoneTab = false;
   bool _editingApiKey = false;
   bool _busy = false;
   bool _qrAutoRequested = false;
   String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _useBotWay = widget.controller.state.isBotMode;
+  }
 
   @override
   void dispose() {
@@ -37,11 +51,26 @@ class _LoginScreenState extends State<LoginScreen> {
     _phoneCtrl.dispose();
     _codeCtrl.dispose();
     _passwordCtrl.dispose();
+    _botTokenCtrl.dispose();
+    _botChannelCtrl.dispose();
+    _botApiBaseCtrl.dispose();
     super.dispose();
   }
 
+  void _syncSavedBotFields(AppState state) {
+    if (_botFieldsInitialized) return;
+    _botFieldsInitialized = true;
+    if (state.botChannelId != null && state.botChannelId!.isNotEmpty) {
+      _botChannelCtrl.text = state.botChannelId!;
+    }
+    if (state.botApiBaseUrl != null && state.botApiBaseUrl!.isNotEmpty) {
+      _botApiBaseCtrl.text = state.botApiBaseUrl!;
+    }
+  }
+
   void _maybeTriggerQr(AppState state) {
-    if (state.hasApiKey &&
+    if (!_useBotWay &&
+        state.hasApiKey &&
         !_editingApiKey &&
         !_usePhoneTab &&
         state.status == AuthStatus.disconnected &&
@@ -78,6 +107,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final state = widget.controller.state;
+    _syncSavedBotFields(state);
     _maybeTriggerQr(state);
 
     final showApiForm = !state.hasApiKey || _editingApiKey;
@@ -86,12 +116,12 @@ class _LoginScreenState extends State<LoginScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
+          constraints: const BoxConstraints(maxWidth: 660),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               const Text(
-                'Sign in to Telegram',
+                'Connect to Telegram',
                 style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w700,
@@ -100,17 +130,46 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Once connected, ${AppInfo.appName} automatically creates a private storage channel in your Telegram account and mounts it as a local Windows drive.',
+                'Choose how ${AppInfo.appName} connects to your private Telegram storage channel and mounts it as a local Windows drive.',
                 style: TextStyle(fontSize: 13.5, color: AppTheme.textSecondary),
               ),
               const SizedBox(height: 20),
-              if (!state.tdlibAvailable)
+              if (state.status != AuthStatus.reconnecting)
+                SegmentedButton<bool>(
+                  segments: const <ButtonSegment<bool>>[
+                    ButtonSegment<bool>(
+                      value: false,
+                      label: Text('Way 1: Default Account (TDLib)'),
+                      icon: Icon(Icons.person_outline_rounded, size: 18),
+                    ),
+                    ButtonSegment<bool>(
+                      value: true,
+                      label: Text('Way 2: Telegram Bot (No api_id)'),
+                      icon: Icon(Icons.smart_toy_outlined, size: 18),
+                    ),
+                  ],
+                  selected: <bool>{_useBotWay},
+                  onSelectionChanged: (sel) {
+                    final bot = sel.first;
+                    if (bot) {
+                      widget.controller.cancelQrLogin();
+                    }
+                    setState(() {
+                      _useBotWay = bot;
+                      _errorText = null;
+                      if (!bot) _qrAutoRequested = false;
+                    });
+                  },
+                ),
+              if (!_useBotWay && !state.tdlibAvailable) ...<Widget>[
+                const SizedBox(height: 16),
                 _buildNoticeBanner(
                   icon: Icons.warning_amber_rounded,
                   color: AppTheme.warning,
                   text:
-                      'TDLib runtime (tdjson.dll) was not found. Ensure tdjson.dll is placed in vendor/tdlib/ or next to OryvexDrive.exe.',
+                      'TDLib runtime (tdjson.dll) was not found. Place tdjson.dll in vendor/tdlib/ or switch to Way 2 (Telegram Bot), which works without tdjson.dll or api_id.',
                 ),
+              ],
               if (_errorText != null) ...<Widget>[
                 const SizedBox(height: 12),
                 _buildNoticeBanner(
@@ -120,17 +179,22 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ],
               const SizedBox(height: 20),
-              if (showApiForm)
-                _buildApiKeyCard(state)
-              else if (state.status == AuthStatus.reconnecting)
+              if (state.status == AuthStatus.reconnecting)
                 _buildReconnectingCard(state)
+              else if (_useBotWay)
+                _buildBotModeCard()
+              else if (showApiForm)
+                _buildApiKeyCard(state)
               else if (state.status == AuthStatus.awaitingCode)
                 _buildCodeCard()
               else if (state.status == AuthStatus.awaitingPassword)
                 _buildPasswordCard()
               else
                 _buildAuthMethodCard(state),
-              if (!showApiForm && state.hasApiKey) ...<Widget>[
+              if (!_useBotWay &&
+                  !showApiForm &&
+                  state.hasApiKey &&
+                  state.status != AuthStatus.reconnecting) ...<Widget>[
                 const SizedBox(height: 16),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -184,6 +248,110 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  Widget _buildBotModeCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Row(
+              children: <Widget>[
+                Icon(Icons.smart_toy_rounded,
+                    color: AppTheme.cyanBright, size: 20),
+                SizedBox(width: 10),
+                Text(
+                  'Telegram Bot Storage (No my.telegram.org Required)',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Connect directly with a @BotFather token and a private channel — no api_id, no api_hash, and no phone login needed. Large files are automatically split into 19 MB parts and reassembled transparently in Windows Explorer.',
+              style: TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            _stepRow(
+              '1',
+              'Message @BotFather on Telegram, run /newbot, and copy your Bot Token.',
+            ),
+            const SizedBox(height: 8),
+            _stepRow(
+              '2',
+              'Create a Private Channel and add your bot as an Administrator (Post, Delete & Pin permissions).',
+            ),
+            const SizedBox(height: 8),
+            _stepRow(
+              '3',
+              'Get the Channel ID (e.g. -1001234567890 via @userinfobot or forwarding a post to @JsonDumpBot) and paste it below.',
+            ),
+            const SizedBox(height: 18),
+            TextField(
+              controller: _botTokenCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Bot Token (from @BotFather)',
+                hintText: '1234567890:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _botChannelCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Private Channel ID or @username',
+                hintText: '-1001234567890',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _botApiBaseCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Custom Bot API Base URL (Optional — Cloudflare Worker Proxy)',
+                hintText: 'https://api.telegram.org (leave blank for default)',
+              ),
+              onSubmitted: (_) => _connectBot(),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: <Widget>[
+                FilledButton.icon(
+                  onPressed: _busy ? null : _connectBot,
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.bolt_rounded, size: 18),
+                  label: Text(_busy ? 'Connecting...' : 'Connect with Bot'),
+                ),
+                const SizedBox(width: 12),
+                TextButton.icon(
+                  onPressed: () => launchUrl(Uri.parse('https://t.me/BotFather')),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                  label: const Text('Open @BotFather'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _connectBot() => _runAction(() async {
+        await widget.controller.signInWithBot(
+          botToken: _botTokenCtrl.text,
+          channelId: _botChannelCtrl.text,
+          apiBaseUrl: _botApiBaseCtrl.text,
+        );
+        _botTokenCtrl.clear();
+      });
+
   Widget _buildApiKeyCard(AppState state) {
     return Card(
       child: Padding(
@@ -196,14 +364,14 @@ class _LoginScreenState extends State<LoginScreen> {
                 Icon(Icons.key_rounded, color: AppTheme.cyanBright, size: 20),
                 SizedBox(width: 10),
                 Text(
-                  'Telegram API Credentials',
+                  'Telegram API Credentials (Default TDLib)',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
             const SizedBox(height: 10),
             const Text(
-              'Public builds of ${AppInfo.appName} ship with zero embedded secrets. Register a free Telegram app at my.telegram.org (API development tools) and paste your api_id and api_hash below. Credentials are encrypted locally with Windows DPAPI.',
+              'Supports 1.9 GB parts, Chat Sync, and Channel Folders. Register a free Telegram app at my.telegram.org (API development tools) and paste your api_id and api_hash below — or switch to Way 2 (Telegram Bot) above if my.telegram.org is unavailable.',
               style: TextStyle(fontSize: 13, color: AppTheme.textSecondary),
             ),
             const SizedBox(height: 12),
@@ -282,15 +450,19 @@ class _LoginScreenState extends State<LoginScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Text(
-              'Signing in to your account...',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            Text(
+              state.isBotMode
+                  ? 'Connecting in Bot Mode...'
+                  : 'Signing in to your account...',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 8),
             Text(
               state.offlineRetrying
                   ? 'No internet connection or Telegram did not respond. Retrying automatically...'
-                  : 'Using your saved TDLib session. No need to scan again.',
+                  : (state.isBotMode
+                      ? 'Verifying your saved Bot Token and private storage channel.'
+                      : 'Using your saved TDLib session. No need to scan again.'),
               style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
             ),
             const SizedBox(height: 18),
@@ -304,7 +476,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 _qrAutoRequested = false;
                 widget.controller.cancelReconnect();
               },
-              child: const Text('Sign in with another account'),
+              child: const Text('Switch connection method'),
             ),
           ],
         ),

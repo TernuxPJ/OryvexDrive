@@ -39,7 +39,7 @@ class WebDavHooks {
 /// `PUT` (streaming with 1.9 GB auto-splitting), `DELETE`, `MKCOL`, `MOVE`,
 /// `COPY`, `LOCK`, and `UNLOCK`, reporting 1 PB of virtual capacity to Windows.
 class WebDavServer {
-  static const int maxPartSizeBytes = 1900 * 1024 * 1024; // 1.9 GB per Telegram file
+  static const int defaultMaxPartSizeBytes = 1900 * 1024 * 1024; // 1.9 GB per Telegram file
   static const int virtualCapacityBytes = 1125899906842624; // 1 PB (1024^5)
 
   static const Map<String, String> _mimeTypes = <String, String>{
@@ -64,6 +64,7 @@ class WebDavServer {
   final void Function(String msg) log;
   final void Function()? onActivityChanged;
   final WebDavHooks hooks;
+  final int maxPartSizeBytes;
 
   HttpServer? _server;
   int port = 0;
@@ -77,6 +78,7 @@ class WebDavServer {
     required this.log,
     this.onActivityChanged,
     this.hooks = const WebDavHooks(),
+    this.maxPartSizeBytes = defaultMaxPartSizeBytes,
   });
 
   static String generateBearerToken() {
@@ -584,6 +586,7 @@ class WebDavServer {
             chat: targetChannel,
             owned: targetChannel != null,
             encryptionIv: result.encryptionIv,
+            fileId: result.fileId,
           ),
         );
         currentUpload = null;

@@ -15,6 +15,7 @@ import '../models/drive_node.dart';
 import '../models/sync_config.dart';
 import '../models/transfer_item.dart';
 import 'api_key_service.dart';
+import 'bot_telegram_service.dart';
 import 'channel_folders_service.dart';
 import 'chat_sync_service.dart';
 import 'encryption_service.dart';
@@ -40,7 +41,18 @@ class EngineController extends ChangeNotifier {
   late final UpdateCheckerService updateChecker;
 
   TelegramService? _tg;
+  TelegramBotService? _botTg;
   WebDavServer? _webdav;
+
+  DriveStorageBackend? get _activeStorage => _botTg ?? _tg;
+
+  Uint8List? get _activeEncryptionKey =>
+      _botTg != null ? _botTg!.masterEncryptionKey : _tg?.masterEncryptionKey;
+
+  void _setActiveEncryptionKey(Uint8List? key) {
+    _tg?.masterEncryptionKey = key;
+    _botTg?.masterEncryptionKey = key;
+  }
   PreviewCacheService? _previewCache;
   String _bearerToken = '';
 
@@ -127,7 +139,14 @@ class EngineController extends ChangeNotifier {
 
     unawaited(checkForUpdates(force: false));
 
-    if (apiKeyService.hasCredentials && config.session.isNotEmpty) {
+    final canResumeBot = config.authMode == 'bot' &&
+        config.botToken.isNotEmpty &&
+        config.botChannelId.isNotEmpty &&
+        config.session == 'bot_active';
+    final canResumeTdlib = config.authMode == 'tdlib' &&
+        apiKeyService.hasCredentials &&
+        config.session.isNotEmpty;
+    if (canResumeBot || canResumeTdlib) {
       unawaited(resumeSavedSession());
     }
   }
@@ -153,9 +172,18 @@ class EngineController extends ChangeNotifier {
     _state = AppState(
       status: _status,
       offlineRetrying: _offlineRetrying,
+      authMode: _botTg != null
+          ? 'bot'
+          : (_tg != null ? 'tdlib' : config.authMode),
       user: _user,
       hasApiKey: creds != null,
       apiId: creds?.apiId,
+      hasBotCredentials:
+          config.botToken.isNotEmpty && config.botChannelId.isNotEmpty,
+      botChannelId:
+          config.botChannelId.isNotEmpty ? config.botChannelId : null,
+      botApiBaseUrl:
+          config.botApiBaseUrl.isNotEmpty ? config.botApiBaseUrl : null,
       qrLink: _qrLink,
       channelTitle: (config.channel?['title'] as String?) ??
           AppInfo.defaultChannelTitle,
@@ -201,7 +229,7 @@ class EngineController extends ChangeNotifier {
 
   EncryptionStatus _encryptionStatus() {
     final vault = _currentVault();
-    final hasKey = _tg?.masterEncryptionKey != null;
+    final hasKey = _activeEncryptionKey != null;
     return EncryptionStatus(
       enabledForNewUploads: config.encryptUploads && hasKey,
       vaultExists: vault != null,
@@ -249,6 +277,8 @@ class EngineController extends ChangeNotifier {
   // -------------------- Authentication & Session --------------------
 
   Future<void> _createTelegramClient() async {
+    await _botTg?.disconnect();
+    _botTg = null;
     await _tg?.disconnect();
     final creds = apiKeyService.getCredentials();
     if (creds == null) {
@@ -275,9 +305,8 @@ class EngineController extends ChangeNotifier {
   }
 
   void _loadSavedEncryptionKey() {
-    final tg = _tg;
-    if (tg == null) return;
-    tg.masterEncryptionKey = null;
+    if (_activeStorage == null) return;
+    _setActiveEncryptionKey(null);
     final b64 = config.encryptionKey;
     if (b64.isEmpty) return;
     try {
@@ -287,13 +316,103 @@ class EngineController extends ChangeNotifier {
           (vault == null ||
               vault.keyId.isEmpty ||
               vault.keyId == EncryptionService.keyFingerprint(keyBytes))) {
-        tg.masterEncryptionKey = keyBytes;
+        _setActiveEncryptionKey(keyBytes);
       }
     } catch (_) {}
   }
 
+  /// Way 2: Connects using a `@BotFather` token and private channel ID (zero `api_id` needed).
+  Future<void> signInWithBot({
+    required String botToken,
+    required String channelId,
+    String apiBaseUrl = '',
+  }) async {
+    final cleanToken = TelegramBotService.normalizeToken(botToken);
+    final cleanChannel = TelegramBotService.normalizeChannelId(channelId);
+    final cleanBaseUrl = TelegramBotService.normalizeApiBaseUrl(apiBaseUrl);
+
+    cancelQrLogin();
+    await _tg?.disconnect();
+    _tg = null;
+    await _botTg?.disconnect();
+    _botTg = null;
+
+    final limitMb = config.previewCacheMb;
+    _previewCache = limitMb > 0
+        ? PreviewCacheService(
+            dirPath: p.join(_effectiveCacheRoot(), 'previews'),
+            limitBytes: limitMb * 1024 * 1024,
+          )
+        : null;
+
+    final bot = TelegramBotService(
+      botToken: cleanToken,
+      channelId: cleanChannel,
+      apiBaseUrl: cleanBaseUrl,
+      tempDir: p.join(_effectiveCacheRoot(), 'tmp'),
+      previewCache: _previewCache,
+      log: logger.info,
+    );
+
+    try {
+      final conn = await bot.validateAndConnect();
+      _botTg = bot;
+      _user = conn.user;
+      _offlineRetrying = false;
+
+      config.data['authMode'] = 'bot';
+      config.data['botToken'] = cleanToken;
+      config.data['botChannelId'] = cleanChannel;
+      config.data['botApiBaseUrl'] =
+          cleanBaseUrl == TelegramBotService.defaultApiBaseUrl
+              ? ''
+              : cleanBaseUrl;
+      config.data['session'] = 'bot_active';
+      config.data['channel'] = <String, dynamic>{
+        'id': conn.chatId,
+        'title': conn.title,
+      };
+      config.save();
+
+      logger.info(
+        'Connected in Bot Mode as ${_user!.displayName} -> channel "${conn.title}" (${conn.chatId}).',
+      );
+      await _loadOrRestoreIndex(freshChannel: false);
+      _loadSavedEncryptionKey();
+
+      if (_currentVault() != null && _activeEncryptionKey == null) {
+        logger.warn(
+          'Encrypted files exist in this channel. Unlock the vault in Options > Encryption.',
+        );
+      }
+
+      _status = AuthStatus.connected;
+      await _startWebDavServer();
+      _startBackgroundTimers();
+      _emitNow();
+
+      if (config.autoMount) {
+        unawaited(mountDrive().catchError((Object e) {
+          logger.error('Auto-mount failed: $e');
+        }));
+      }
+    } catch (_) {
+      await bot.disconnect();
+      rethrow;
+    }
+  }
+
   Future<void> resumeSavedSession() async {
-    if (!apiKeyService.hasCredentials || config.session.isEmpty) {
+    final isBot = config.authMode == 'bot';
+    if (isBot) {
+      if (config.botToken.isEmpty ||
+          config.botChannelId.isEmpty ||
+          config.session != 'bot_active') {
+        _status = AuthStatus.disconnected;
+        _emitNow();
+        return;
+      }
+    } else if (!apiKeyService.hasCredentials || config.session.isEmpty) {
       _status = AuthStatus.disconnected;
       _emitNow();
       return;
@@ -301,12 +420,24 @@ class EngineController extends ChangeNotifier {
 
     _status = AuthStatus.reconnecting;
     _offlineRetrying = false;
-    logger.info('Reconnecting with saved Telegram session...');
+    logger.info(
+      isBot
+          ? 'Reconnecting in Bot Mode...'
+          : 'Reconnecting with saved Telegram session...',
+    );
     _emitNow();
 
     var attempt = 0;
     while (_status == AuthStatus.reconnecting) {
       try {
+        if (isBot) {
+          await signInWithBot(
+            botToken: config.botToken,
+            channelId: config.botChannelId,
+            apiBaseUrl: config.botApiBaseUrl,
+          );
+          return;
+        }
         await _createTelegramClient();
         await _tg!.connect();
         final valid = await _tg!.isSessionValid();
@@ -341,6 +472,7 @@ class EngineController extends ChangeNotifier {
     _status = AuthStatus.disconnected;
     _offlineRetrying = false;
     unawaited(_tg?.disconnect());
+    unawaited(_botTg?.disconnect());
     _emitNow();
   }
 
@@ -439,6 +571,7 @@ class EngineController extends ChangeNotifier {
           : 'Connected to storage channel "${ch.title}".',
     );
 
+    config.data['authMode'] = 'tdlib';
     config.data['session'] = 'tdlib_active';
     config.data['channel'] = <String, dynamic>{
       'id': ch.chatId,
@@ -495,21 +628,48 @@ class EngineController extends ChangeNotifier {
     }
 
     try {
-      final remote = await _tg!.findLatestIndex(
-        hasLocal ? config.lastBackupMsgId : null,
-      );
-      if (remote != null && !remote.unchanged) {
+      int? remoteMsgId;
+      String? remoteFileId;
+      Map<String, dynamic>? remoteData;
+
+      if (_botTg != null) {
+        final remote = await _botTg!.findLatestIndex(
+          lastKnownMsgId: hasLocal ? config.lastBackupMsgId : null,
+          lastKnownFileId: config.lastBackupFileId,
+        );
+        if (remote != null && !remote.unchanged) {
+          remoteMsgId = remote.msgId;
+          remoteFileId = remote.fileId;
+          remoteData = remote.data;
+        }
+      } else if (_tg != null) {
+        final remote = await _tg!.findLatestIndex(
+          hasLocal ? config.lastBackupMsgId : null,
+        );
+        if (remote != null && !remote.unchanged) {
+          remoteMsgId = remote.msgId;
+          remoteData = remote.data;
+        }
+      }
+
+      if (remoteData != null && remoteMsgId != null) {
         if (!hasLocal) {
-          index.fromJson(remote.data);
+          index.fromJson(remoteData);
           index.saveNow();
-          _writeBaseIndex(remote.data);
-          config.data['lastBackupMsgId'] = remote.msgId;
+          _writeBaseIndex(remoteData);
+          config.data['lastBackupMsgId'] = remoteMsgId;
+          if (remoteFileId != null && remoteFileId.isNotEmpty) {
+            config.data['lastBackupFileId'] = remoteFileId;
+          }
           config.save();
           logger.info(
             'Restored index from Telegram (${index.stats().files} files).',
           );
         } else {
-          _applyRemoteIndex(remote.msgId, remote.data);
+          if (remoteFileId != null && remoteFileId.isNotEmpty) {
+            config.data['lastBackupFileId'] = remoteFileId;
+          }
+          _applyRemoteIndex(remoteMsgId, remoteData);
         }
       }
     } catch (e) {
@@ -574,6 +734,19 @@ class EngineController extends ChangeNotifier {
 
   Future<bool> checkRemoteChanges() {
     return _serialized<bool>(() async {
+      final bot = _botTg;
+      if (bot != null) {
+        final remote = await bot.findLatestIndex(
+          lastKnownMsgId: config.lastBackupMsgId,
+          lastKnownFileId: config.lastBackupFileId,
+        );
+        if (remote == null || remote.unchanged) return false;
+        if (remote.fileId.isNotEmpty) {
+          config.data['lastBackupFileId'] = remote.fileId;
+        }
+        _applyRemoteIndex(remote.msgId, remote.data);
+        return true;
+      }
       final tg = _tg;
       if (tg == null || tg.mainChannelChatId == null) return false;
       final remote = await tg.findLatestIndex(config.lastBackupMsgId);
@@ -593,13 +766,47 @@ class EngineController extends ChangeNotifier {
   }
 
   Future<void> backupIndexNow() async {
+    final bot = _botTg;
     final tg = _tg;
-    if (tg == null || tg.mainChannelChatId == null || _backingUp) return;
+    if (_backingUp) return;
+    if (bot == null && (tg == null || tg.mainChannelChatId == null)) return;
     _backingUp = true;
     try {
       await _serialized<void>(() async {
+        if (bot != null) {
+          try {
+            final remote = await bot.findLatestIndex(
+              lastKnownMsgId: config.lastBackupMsgId,
+              lastKnownFileId: config.lastBackupFileId,
+            );
+            if (remote != null && !remote.unchanged) {
+              if (remote.fileId.isNotEmpty) {
+                config.data['lastBackupFileId'] = remote.fileId;
+              }
+              _applyRemoteIndex(remote.msgId, remote.data);
+            }
+          } catch (_) {}
+
+          final oldMsgId = config.lastBackupMsgId;
+          final snapshot = index.toJson();
+          final res = await bot.backupIndex(snapshot);
+          _backupTimer?.cancel();
+          _backupTimer = null;
+          config.data['lastBackupMsgId'] = res.msgId;
+          if (res.fileId.isNotEmpty) {
+            config.data['lastBackupFileId'] = res.fileId;
+          }
+          config.save();
+          _writeBaseIndex(snapshot);
+          if (oldMsgId != null && oldMsgId != res.msgId) {
+            await bot.deleteMessages(<int>[oldMsgId]).catchError((_) {});
+          }
+          logger.info('Index backed up via Bot API (rev ${index.rev}).');
+          return;
+        }
+
         try {
-          final remote = await tg.findLatestIndex(config.lastBackupMsgId);
+          final remote = await tg!.findLatestIndex(config.lastBackupMsgId);
           if (remote != null && !remote.unchanged) {
             _applyRemoteIndex(remote.msgId, remote.data);
           }
@@ -607,7 +814,7 @@ class EngineController extends ChangeNotifier {
 
         final oldMsgId = config.lastBackupMsgId;
         final snapshot = index.toJson();
-        final newMsgId = await tg.backupIndex(snapshot);
+        final newMsgId = await tg!.backupIndex(snapshot);
         _backupTimer?.cancel();
         _backupTimer = null;
         config.data['lastBackupMsgId'] = newMsgId;
@@ -627,26 +834,35 @@ class EngineController extends ChangeNotifier {
 
   Future<void> _startWebDavServer() async {
     if (_webdav != null) return;
+    final storage = _activeStorage;
+    if (storage == null) return;
+    final isBot = _botTg != null;
     _bearerToken = WebDavServer.generateBearerToken();
     _webdav = WebDavServer(
       index: index,
-      storage: _tg!,
+      storage: storage,
       bearerToken: _bearerToken,
       log: logger.info,
       onActivityChanged: _scheduleEmit,
+      maxPartSizeBytes: isBot
+          ? TelegramBotService.maxPartSizeBytes
+          : WebDavServer.defaultMaxPartSizeBytes,
       hooks: WebDavHooks(
         getEncryptionKey: () =>
-            config.encryptUploads ? _tg?.masterEncryptionKey : null,
-        canOpenEncrypted: () => _tg?.masterEncryptionKey != null,
-        resolveChannelForPath: channelFolders.resolveChannelForPath,
-        onFolderCreated: channelFolders.onFolderCreated,
-        onMovedOrCopied: channelFolders.onMovedOrCopied,
-        beforeDelete: channelFolders.beforeDelete,
+            config.encryptUploads ? _activeEncryptionKey : null,
+        canOpenEncrypted: () => _activeEncryptionKey != null,
+        resolveChannelForPath:
+            isBot ? null : channelFolders.resolveChannelForPath,
+        onFolderCreated: isBot ? null : channelFolders.onFolderCreated,
+        onMovedOrCopied: isBot ? null : channelFolders.onMovedOrCopied,
+        beforeDelete: isBot ? null : channelFolders.beforeDelete,
         onDirectoryListed: thumbnails.prioritize,
       ),
     );
     final port = await _webdav!.start();
-    logger.info('Local WebDAV server listening on 127.0.0.1:$port');
+    logger.info(
+      'Local WebDAV server listening on 127.0.0.1:$port (${isBot ? 'Bot Mode: 19 MB parts' : 'TDLib Mode: 1.9 GB parts'})',
+    );
   }
 
   Future<void> deleteOrphanParts(List<FilePart> parts) async {
@@ -798,6 +1014,11 @@ class EngineController extends ChangeNotifier {
   }
 
   Future<List<SyncChatItem>> fetchSyncableChats() async {
+    if (_botTg != null) {
+      throw StateError(
+        'Chat Sync requires Way 1 (Default TDLib Account). Bot Mode only accesses its assigned private channel.',
+      );
+    }
     final tg = _tg;
     if (tg == null) throw StateError('Sign in to Telegram first.');
     final folderChannelIds = channelFolders
@@ -1006,15 +1227,15 @@ class EngineController extends ChangeNotifier {
   // -------------------- Encryption Vault --------------------
 
   Future<void> enableEncryption(String password) async {
-    if (_tg == null) throw StateError('Sign in to Telegram first.');
+    if (_activeStorage == null) throw StateError('Sign in to Telegram first.');
     await checkRemoteChanges().catchError((_) => false);
 
     Uint8List masterKey;
     final existingVault = _currentVault();
     if (existingVault != null &&
-        _tg!.masterEncryptionKey != null &&
+        _activeEncryptionKey != null &&
         password.isEmpty) {
-      masterKey = _tg!.masterEncryptionKey!;
+      masterKey = _activeEncryptionKey!;
     } else if (existingVault != null) {
       masterKey = EncryptionService.unlockVault(existingVault, password);
     } else {
@@ -1029,7 +1250,7 @@ class EngineController extends ChangeNotifier {
 
     config.data['encryptionKey'] = base64Encode(masterKey);
     config.data['encryptUploads'] = true;
-    _tg!.masterEncryptionKey = masterKey;
+    _setActiveEncryptionKey(masterKey);
     config.save();
     logger.info('Client-side AES-256 encryption enabled for new uploads.');
     _emitNow();
@@ -1051,7 +1272,7 @@ class EngineController extends ChangeNotifier {
     }
     final masterKey = EncryptionService.unlockVault(vault, password);
     config.data['encryptionKey'] = base64Encode(masterKey);
-    _tg?.masterEncryptionKey = masterKey;
+    _setActiveEncryptionKey(masterKey);
     config.save();
     logger.info('Encryption vault unlocked on this computer.');
     _emitNow();
@@ -1067,7 +1288,7 @@ class EngineController extends ChangeNotifier {
     index.meta['vault'] = rewrapped.toJson();
     index.changed();
     config.data['encryptionKey'] = base64Encode(masterKey);
-    _tg?.masterEncryptionKey = masterKey;
+    _setActiveEncryptionKey(masterKey);
     config.save();
     logger.info('Encryption vault password updated.');
     _emitNow();
@@ -1126,12 +1347,13 @@ class EngineController extends ChangeNotifier {
       thumbnails.start(initialDelay: const Duration(seconds: 2));
     }
 
-    if (_tg != null) {
+    if (_activeStorage != null) {
       final limitBytes = config.previewCacheMb * 1024 * 1024;
       if (limitBytes <= 0) {
         await _previewCache?.clear();
         _previewCache = null;
-        _tg!.previewCache = null;
+        _tg?.previewCache = null;
+        _botTg?.previewCache = null;
       } else {
         final dir = p.join(_effectiveCacheRoot(), 'previews');
         if (_previewCache == null || _previewCache!.dirPath != dir) {
@@ -1139,7 +1361,8 @@ class EngineController extends ChangeNotifier {
             dirPath: dir,
             limitBytes: limitBytes,
           );
-          _tg!.previewCache = _previewCache;
+          _tg?.previewCache = _previewCache;
+          _botTg?.previewCache = _previewCache;
         } else {
           _previewCache!.limitBytes = limitBytes;
           unawaited(_previewCache!.evictToLimit());
@@ -1212,10 +1435,13 @@ class EngineController extends ChangeNotifier {
     await _tg?.logOut();
     await _tg?.disconnect();
     _tg = null;
+    await _botTg?.disconnect();
+    _botTg = null;
 
     config.data['session'] = '';
     config.data.remove('channel');
     config.data.remove('lastBackupMsgId');
+    config.data.remove('lastBackupFileId');
     config.data['encryptionKey'] = '';
     config.data['encryptUploads'] = false;
     config.save();

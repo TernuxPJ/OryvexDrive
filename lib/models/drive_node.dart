@@ -56,6 +56,9 @@ class FilePart {
   /// Optional Telegram thumbnail metadata.
   final Map<String, dynamic>? thumb;
 
+  /// Optional Telegram Bot API `file_id` for direct Bot Mode downloads.
+  final String? fileId;
+
   const FilePart({
     required this.msgId,
     required this.size,
@@ -63,6 +66,7 @@ class FilePart {
     this.owned = false,
     this.encryptionIv,
     this.thumb,
+    this.fileId,
   });
 
   bool get isEncrypted => encryptionIv != null && encryptionIv!.isNotEmpty;
@@ -77,6 +81,7 @@ class FilePart {
     bool? owned,
     String? encryptionIv,
     Map<String, dynamic>? thumb,
+    String? fileId,
   }) {
     return FilePart(
       msgId: msgId ?? this.msgId,
@@ -85,6 +90,7 @@ class FilePart {
       owned: owned ?? this.owned,
       encryptionIv: encryptionIv ?? this.encryptionIv,
       thumb: thumb ?? this.thumb,
+      fileId: fileId ?? this.fileId,
     );
   }
 
@@ -95,6 +101,7 @@ class FilePart {
         if (owned) 'owned': true,
         if (encryptionIv != null) 'cx': encryptionIv,
         if (thumb != null) 'thumb': thumb,
+        if (fileId != null && fileId!.isNotEmpty) 'fid': fileId,
       };
 
   factory FilePart.fromJson(Map<String, dynamic> json) => FilePart(
@@ -108,6 +115,7 @@ class FilePart {
         thumb: json['thumb'] is Map<String, dynamic>
             ? Map<String, dynamic>.from(json['thumb'] as Map<String, dynamic>)
             : null,
+        fileId: json['fid'] as String?,
       );
 }
 
