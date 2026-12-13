@@ -240,6 +240,14 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
+      - name: Sync Flutter-managed Windows CMake templates (preserve OryvexDrive runner)
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows --project-name=oryvex_drive _tmp_win
+          Copy-Item -Force _tmp_win/windows/flutter/CMakeLists.txt windows/flutter/CMakeLists.txt
+          (Get-Content -Raw _tmp_win/windows/CMakeLists.txt) -replace 'set\(BINARY_NAME "oryvex_drive"\)', 'set(BINARY_NAME "OryvexDrive")' | Set-Content -Encoding utf8 windows/CMakeLists.txt
+          Remove-Item -Recurse -Force _tmp_win
+
       - name: Build Flutter Windows Release
         shell: pwsh
         env:
