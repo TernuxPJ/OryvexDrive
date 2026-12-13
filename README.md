@@ -13,10 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/oryvexofficial/OryvexDrive/releases/latest">
-    <img src="https://img.shields.io/github/v/release/oryvexofficial/OryvexDrive?style=flat-square&color=2AABEE&label=Release" alt="Latest Release" />
-  </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0C111C?style=flat-square&logo=windows&logoColor=2AABEE" alt="Windows 10/11" />
+<img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0C111C?style=flat-square&logo=windows&logoColor=2AABEE" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Built%20with-Flutter%20%2B%20TDLib-0C111C?style=flat-square&logo=flutter&logoColor=00D4FF" alt="Flutter + TDLib" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" />
