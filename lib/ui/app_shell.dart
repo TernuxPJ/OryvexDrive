@@ -3,12 +3,14 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/app_info.dart';
 import '../models/app_state.dart';
+import '../models/proxy_config.dart';
 import '../services/engine_controller.dart';
 import '../theme/app_theme.dart';
 import 'drive_screen.dart';
 import 'log_screen.dart';
 import 'login_screen.dart';
 import 'options_screen.dart';
+import 'proxy_dialog.dart';
 import 'sync_screen.dart';
 
 enum NavTab { drive, sync, options, log }
@@ -109,6 +111,8 @@ class _AppShellState extends State<AppShell> {
               ],
             ),
           const Spacer(),
+          _buildProxyButton(state),
+          if (state.user != null) const SizedBox(width: 10),
           if (state.user != null)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -143,6 +147,61 @@ class _AppShellState extends State<AppShell> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+
+  Widget _buildProxyButton(AppState state) {
+    final active = state.activeProxy;
+    final mode = state.proxySettings.mode;
+    final label = mode == ProxyMode.disabled
+        ? 'Proxy: Off'
+        : (active != null
+            ? 'Proxy: ${active.typeLabel}'
+            : (mode == ProxyMode.system ? 'Proxy: System' : 'Proxy: Custom'));
+    final isOn = mode != ProxyMode.disabled && active != null;
+
+    return Tooltip(
+      message: active != null
+          ? 'Active proxy: ${active.typeLabel} ${active.endpoint}'
+          : 'Configure SOCKS5, SOCKS4, or HTTP proxy',
+      child: InkWell(
+        onTap: () => showProxySettingsDialog(context, widget.controller),
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: isOn
+                ? AppTheme.cyanPrimary.withValues(alpha: 0.14)
+                : AppTheme.bgElevated,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: isOn
+                  ? AppTheme.cyanPrimary.withValues(alpha: 0.5)
+                  : AppTheme.borderSubtle,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                isOn ? Icons.shield_rounded : Icons.shield_outlined,
+                size: 15,
+                color: isOn ? AppTheme.cyanBright : AppTheme.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: isOn ? AppTheme.textPrimary : AppTheme.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

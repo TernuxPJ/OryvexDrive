@@ -12,6 +12,7 @@ import '../core/config_store.dart';
 import '../core/logger.dart';
 import '../models/app_state.dart';
 import '../models/drive_node.dart';
+import '../models/proxy_config.dart';
 import '../models/sync_config.dart';
 import '../models/transfer_item.dart';
 import 'api_key_service.dart';
@@ -22,6 +23,7 @@ import 'encryption_service.dart';
 import 'index_store_service.dart';
 import 'mount_service.dart';
 import 'preview_cache_service.dart';
+import 'proxy_service.dart';
 import 'telegram_service.dart';
 import 'thumbnail_preloader.dart';
 import 'update_checker_service.dart';
@@ -39,6 +41,7 @@ class EngineController extends ChangeNotifier {
   late final ChannelFoldersService channelFolders;
   late final ThumbnailPreloader thumbnails;
   late final UpdateCheckerService updateChecker;
+  final ProxyService proxyService = ProxyService();
 
   TelegramService? _tg;
   TelegramBotService? _botTg;
@@ -62,6 +65,11 @@ class EngineController extends ChangeNotifier {
   String? _qrLink;
   List<String> _freeLetters = <String>['T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
   UpdateBannerInfo? _availableUpdate;
+  ProxySettings _proxySettings = const ProxySettings();
+  final Map<String, ProxyCheckStatus> _proxyStatuses =
+      <String, ProxyCheckStatus>{};
+  ProxyEntry? _detectedSystemProxy;
+  ProxyEntry? _activeProxy;
 
   bool _syncRunning = false;
   SyncProgress? _syncProgress;
@@ -89,6 +97,9 @@ class EngineController extends ChangeNotifier {
     logger = AppLogger(dataDir: dataDir);
     config = ConfigStore(filePath: p.join(dataDir, 'config.json'))..load();
     apiKeyService = ApiKeyService(config);
+    _proxySettings = config.proxySettings;
+    await refreshSystemProxy();
+    _activeProxy = await _resolveEffectiveProxy();
     index = IndexStoreService(p.join(dataDir, 'index.json'));
     updateChecker = UpdateCheckerService();
 
@@ -207,6 +218,10 @@ class EngineController extends ChangeNotifier {
       previewCache: _previewCache?.info(),
       thumbnails: thumbnails.info(enabled: config.preloadThumbnails),
       availableUpdate: _availableUpdate,
+      proxySettings: _proxySettings,
+      proxyStatuses: Map<String, ProxyCheckStatus>.unmodifiable(_proxyStatuses),
+      detectedSystemProxy: _detectedSystemProxy,
+      activeProxy: _activeProxy,
       logs: logger.lines,
     );
     notifyListeners();
@@ -250,6 +265,167 @@ class EngineController extends ChangeNotifier {
     _freeLetters =
         await MountService.listFreeLetters(exclude: mounter.activeLetter);
     _scheduleEmit();
+  }
+
+  // -------------------- Proxy Settings (SOCKS5 / SOCKS4 / HTTP) --------------------
+
+  Future<void> refreshSystemProxy() async {
+    _detectedSystemProxy = await ProxyService.detectSystemProxy();
+    if (_proxySettings.mode == ProxyMode.system) {
+      _activeProxy = _detectedSystemProxy;
+    }
+    _emitNow();
+  }
+
+  Future<ProxyEntry?> _resolveEffectiveProxy() async {
+    switch (_proxySettings.mode) {
+      case ProxyMode.disabled:
+        return null;
+      case ProxyMode.system:
+        _detectedSystemProxy = await ProxyService.detectSystemProxy();
+        return _detectedSystemProxy;
+      case ProxyMode.custom:
+        final primary = _proxySettings.activeCustomProxy;
+        if (primary == null) return null;
+        if (!_proxySettings.autoSwitch || _proxySettings.proxies.length <= 1) {
+          return primary;
+        }
+        final primaryCheck = await ProxyService.checkProxy(primary);
+        _proxyStatuses[primary.id] = primaryCheck;
+        if (primaryCheck.state == ProxyCheckState.online) {
+          return primary;
+        }
+        for (final candidate in _proxySettings.proxies) {
+          if (candidate.id == primary.id) continue;
+          final res = await ProxyService.checkProxy(candidate);
+          _proxyStatuses[candidate.id] = res;
+          if (res.state == ProxyCheckState.online) {
+            _proxySettings = _proxySettings.copyWith(selectedProxyId: candidate.id);
+            config.setProxySettings(_proxySettings);
+            logger.info(
+              'Auto-switched proxy to ${candidate.typeLabel} ${candidate.endpoint} (${res.pingMs} ms).',
+            );
+            return candidate;
+          }
+        }
+        return primary;
+    }
+  }
+
+  Future<void> _applyActiveProxyToTdlib() async {
+    final tg = _tg;
+    if (tg == null) return;
+    final proxy = _activeProxy;
+    int? bridgePort;
+    if (proxy != null && proxy.type == ProxyType.socks4) {
+      bridgePort = await proxyService.ensureSocksBridge(proxy);
+    }
+    await tg.applyProxy(proxy, localHttpBridgePort: bridgePort);
+  }
+
+  Future<void> _applyProxyLive() async {
+    _activeProxy = await _resolveEffectiveProxy();
+    if (_botTg != null) {
+      await _botTg!.applyProxy(_activeProxy);
+    }
+    if (_tg != null) {
+      await _applyActiveProxyToTdlib();
+    }
+    if (_activeProxy != null) {
+      logger.info(
+        'Proxy active: ${_activeProxy!.typeLabel} ${_activeProxy!.endpoint} (${_proxySettings.mode.name}).',
+      );
+    } else {
+      logger.info('Proxy disabled (direct connection).');
+    }
+    _emitNow();
+  }
+
+  Future<void> setProxyMode(ProxyMode mode) async {
+    _proxySettings = _proxySettings.copyWith(mode: mode);
+    config.setProxySettings(_proxySettings);
+    await _applyProxyLive();
+  }
+
+  Future<void> setProxyAutoSwitch(bool enabled) async {
+    _proxySettings = _proxySettings.copyWith(autoSwitch: enabled);
+    config.setProxySettings(_proxySettings);
+    _emitNow();
+  }
+
+  Future<void> selectCustomProxy(String id) async {
+    _proxySettings = _proxySettings.copyWith(
+      mode: ProxyMode.custom,
+      selectedProxyId: id,
+    );
+    config.setProxySettings(_proxySettings);
+    await _applyProxyLive();
+  }
+
+  Future<void> saveCustomProxy(ProxyEntry entry) async {
+    final list = List<ProxyEntry>.from(_proxySettings.proxies);
+    final idx = list.indexWhere((p) => p.id == entry.id);
+    if (idx >= 0) {
+      list[idx] = entry;
+    } else {
+      list.add(entry);
+    }
+    _proxySettings = _proxySettings.copyWith(
+      mode: ProxyMode.custom,
+      selectedProxyId: entry.id,
+      proxies: list,
+    );
+    config.setProxySettings(_proxySettings);
+    await _applyProxyLive();
+    unawaited(checkSingleProxy(entry));
+  }
+
+  Future<void> deleteCustomProxy(String id) async {
+    final list =
+        _proxySettings.proxies.where((p) => p.id != id).toList();
+    _proxyStatuses.remove(id);
+    final nextSelected = list.isNotEmpty
+        ? (list.any((p) => p.id == _proxySettings.selectedProxyId)
+            ? _proxySettings.selectedProxyId
+            : list.first.id)
+        : null;
+    _proxySettings = _proxySettings.copyWith(
+      proxies: list,
+      selectedProxyId: nextSelected,
+      clearSelected: nextSelected == null,
+      mode: list.isEmpty && _proxySettings.mode == ProxyMode.custom
+          ? ProxyMode.disabled
+          : _proxySettings.mode,
+    );
+    config.setProxySettings(_proxySettings);
+    await _applyProxyLive();
+  }
+
+  Future<void> checkSingleProxy(ProxyEntry entry) async {
+    _proxyStatuses[entry.id] =
+        const ProxyCheckStatus(state: ProxyCheckState.checking);
+    _emitNow();
+    final res = await ProxyService.checkProxy(entry);
+    _proxyStatuses[entry.id] = res;
+    _emitNow();
+  }
+
+  Future<void> checkAllProxies() async {
+    final list = List<ProxyEntry>.from(_proxySettings.proxies);
+    if (list.isEmpty) return;
+    for (final p in list) {
+      _proxyStatuses[p.id] =
+          const ProxyCheckStatus(state: ProxyCheckState.checking);
+    }
+    _emitNow();
+    await Future.wait<void>(
+      list.map((p) async {
+        final res = await ProxyService.checkProxy(p);
+        _proxyStatuses[p.id] = res;
+        _scheduleEmit();
+      }),
+    );
+    _emitNow();
   }
 
   // -------------------- API Key Setup --------------------
@@ -351,10 +527,17 @@ class EngineController extends ChangeNotifier {
       apiBaseUrl: cleanBaseUrl,
       tempDir: p.join(_effectiveCacheRoot(), 'tmp'),
       previewCache: _previewCache,
+      proxyService: proxyService,
       log: logger.info,
     );
 
     try {
+      final proxy = await _resolveEffectiveProxy();
+      _activeProxy = proxy;
+      await bot.applyProxy(proxy);
+      if (proxy != null) {
+        logger.info('Bot Mode routing via ${proxy.typeLabel} ${proxy.endpoint}.');
+      }
       final conn = await bot.validateAndConnect();
       _botTg = bot;
       _user = conn.user;
@@ -440,6 +623,7 @@ class EngineController extends ChangeNotifier {
         }
         await _createTelegramClient();
         await _tg!.connect();
+        await _applyActiveProxyToTdlib();
         final valid = await _tg!.isSessionValid();
         if (!valid) {
           logger.warn('Telegram ended this session. Please sign in again.');
@@ -487,6 +671,7 @@ class EngineController extends ChangeNotifier {
     try {
       await _createTelegramClient();
       await _tg!.connect();
+      await _applyActiveProxyToTdlib();
       final step = await _tg!.startQrLogin((link) {
         _qrLink = link;
         _emitNow();
@@ -537,6 +722,7 @@ class EngineController extends ChangeNotifier {
     cancelQrLogin();
     await _createTelegramClient();
     await _tg!.connect();
+    await _applyActiveProxyToTdlib();
     await _tg!.sendPhoneCode(phone);
     _status = AuthStatus.awaitingCode;
     logger.info('Verification code sent to $phone.');
@@ -1483,6 +1669,7 @@ class EngineController extends ChangeNotifier {
     _stopBackgroundTimers();
     channelFolders.dispose();
     index.dispose();
+    unawaited(proxyService.dispose());
     logger.dispose();
     super.dispose();
   }

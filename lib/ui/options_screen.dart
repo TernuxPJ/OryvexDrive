@@ -2,8 +2,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../models/app_state.dart';
+import '../models/proxy_config.dart';
 import '../services/engine_controller.dart';
 import '../theme/app_theme.dart';
+import 'proxy_dialog.dart';
 
 /// Application settings: startup, upload mode, caches, thumbnails, AES-256 vault, API key, and account.
 class OptionsScreen extends StatefulWidget {
@@ -106,6 +108,8 @@ class _OptionsScreenState extends State<OptionsScreen> {
               const SizedBox(height: 18),
               _buildGeneralAndCacheCard(state),
               const SizedBox(height: 16),
+              _buildProxyCard(state),
+              const SizedBox(height: 16),
               _buildEncryptionCard(state.encryption),
               const SizedBox(height: 16),
               _buildApiKeyCard(state),
@@ -113,6 +117,69 @@ class _OptionsScreenState extends State<OptionsScreen> {
               _buildAccountCard(state),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+
+  Widget _buildProxyCard(AppState state) {
+    final mode = state.proxySettings.mode;
+    final active = state.activeProxy;
+    final statusText = mode == ProxyMode.disabled
+        ? 'Disabled (direct connection)'
+        : (active != null
+            ? '${active.typeLabel} ${active.endpoint} (${mode == ProxyMode.system ? 'System' : 'Custom'})'
+            : (mode == ProxyMode.system
+                ? 'System proxy enabled (none detected in Windows settings)'
+                : 'Custom proxy mode (no proxy configured)'));
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: AppTheme.cyanPrimary.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.shield_rounded,
+                color: AppTheme.cyanBright,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text(
+                    'Proxy Settings (SOCKS5 / SOCKS4 / HTTP)',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    statusText,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            FilledButton.tonalIcon(
+              onPressed: () =>
+                  showProxySettingsDialog(context, widget.controller),
+              icon: const Icon(Icons.tune_rounded, size: 16),
+              label: const Text('Configure Proxy'),
+            ),
+          ],
         ),
       ),
     );

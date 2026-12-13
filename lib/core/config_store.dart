@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../models/proxy_config.dart';
 import 'dpapi_service.dart';
 
 /// Persistent JSON configuration store with Windows DPAPI protection for secrets.
@@ -12,6 +13,7 @@ class ConfigStore {
     'botToken',
     'session',
     'encryptionKey',
+    'proxySettingsJson',
   ];
 
   final String filePath;
@@ -110,6 +112,25 @@ class ConfigStore {
   int? get lastBackupMsgId => (_data['lastBackupMsgId'] as num?)?.toInt();
   String? get lastBackupFileId => _data['lastBackupFileId'] as String?;
   String? get skippedUpdateVersion => _data['skippedUpdateVersion'] as String?;
+
+
+  ProxySettings get proxySettings {
+    final raw = _data['proxySettingsJson'];
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return ProxySettings.fromJson(Map<String, dynamic>.from(decoded));
+        }
+      } catch (_) {}
+    }
+    return const ProxySettings();
+  }
+
+  void setProxySettings(ProxySettings settings) {
+    _data['proxySettingsJson'] = jsonEncode(settings.toJson());
+    save();
+  }
 
   Map<String, dynamic>? get channel {
     final c = _data['channel'];

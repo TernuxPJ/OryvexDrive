@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../core/app_info.dart';
 import '../models/app_state.dart';
 import '../models/drive_node.dart';
+import '../models/proxy_config.dart';
 import '../models/sync_config.dart';
 import 'chat_sync_service.dart';
 import 'encryption_service.dart';
@@ -290,6 +291,62 @@ class TelegramService implements DriveStorageBackend, TelegramMediaScanner {
         );
       },
     );
+  }
+
+
+  /// Applies a SOCKS5, SOCKS4 (via local HTTP bridge), or HTTP proxy to TDLib.
+  Future<void> applyProxy(
+    ProxyEntry? proxy, {
+    int? localHttpBridgePort,
+  }) async {
+    if (!_connected) return;
+    try {
+      if (proxy == null) {
+        await send(const <String, dynamic>{'@type': 'disableProxy'});
+        return;
+      }
+      if (proxy.type == ProxyType.socks5) {
+        await send(<String, dynamic>{
+          '@type': 'addProxy',
+          'server': proxy.host,
+          'port': proxy.port,
+          'enable': true,
+          'type': <String, dynamic>{
+            '@type': 'proxyTypeSocks5',
+            'username': proxy.username,
+            'password': proxy.password,
+          },
+        });
+      } else if (proxy.type == ProxyType.http) {
+        await send(<String, dynamic>{
+          '@type': 'addProxy',
+          'server': proxy.host,
+          'port': proxy.port,
+          'enable': true,
+          'type': <String, dynamic>{
+            '@type': 'proxyTypeHttp',
+            'username': proxy.username,
+            'password': proxy.password,
+            'http_only': false,
+          },
+        });
+      } else if (proxy.type == ProxyType.socks4 && localHttpBridgePort != null) {
+        await send(<String, dynamic>{
+          '@type': 'addProxy',
+          'server': '127.0.0.1',
+          'port': localHttpBridgePort,
+          'enable': true,
+          'type': const <String, dynamic>{
+            '@type': 'proxyTypeHttp',
+            'username': '',
+            'password': '',
+            'http_only': false,
+          },
+        });
+      }
+    } catch (e) {
+      log('Could not apply TDLib proxy: $e');
+    }
   }
 
   Future<void> _sendTdlibParameters() async {

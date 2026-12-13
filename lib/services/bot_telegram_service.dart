@@ -8,8 +8,10 @@ import 'package:path/path.dart' as p;
 
 import '../models/app_state.dart';
 import '../models/drive_node.dart';
+import '../models/proxy_config.dart';
 import 'encryption_service.dart';
 import 'preview_cache_service.dart';
+import 'proxy_service.dart';
 import 'telegram_service.dart';
 
 class _CachedFilePath {
@@ -53,7 +55,8 @@ class TelegramBotService implements DriveStorageBackend {
   String? channelTitle;
   TelegramUser? botUser;
 
-  final HttpClient _http = HttpClient()
+  final ProxyService? proxyService;
+  HttpClient _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 30);
   final Random _random = Random.secure();
   final Map<String, _CachedFilePath> _filePathCache =
@@ -65,6 +68,7 @@ class TelegramBotService implements DriveStorageBackend {
     String apiBaseUrl = defaultApiBaseUrl,
     required this.tempDir,
     this.previewCache,
+    this.proxyService,
     required this.log,
   })  : botToken = normalizeToken(botToken),
         channelId = normalizeChannelId(channelId),
@@ -126,6 +130,20 @@ class TelegramBotService implements DriveStorageBackend {
 
   Uri _fileUri(String filePath) =>
       Uri.parse('$apiBaseUrl/file/bot$botToken/$filePath');
+
+
+  /// Applies (or clears) the active SOCKS5, SOCKS4, or HTTP proxy on this Bot HTTP client.
+  Future<void> applyProxy(ProxyEntry? proxy) async {
+    final next = HttpClient()..connectionTimeout = const Duration(seconds: 30);
+    if (proxyService != null) {
+      await proxyService!.configureHttpClient(next, proxy);
+    } else if (proxy == null) {
+      next.findProxy = (_) => 'DIRECT';
+    }
+    final old = _http;
+    _http = next;
+    old.close(force: true);
+  }
 
   /// Verifies the bot token, channel accessibility, and administrator permissions.
   Future<({TelegramUser user, int chatId, String title})>
@@ -488,10 +506,21 @@ class TelegramBotService implements DriveStorageBackend {
     String method,
     Map<String, dynamic> payload,
   ) async {
-    final req = await _http.postUrl(_apiUri(method));
-    req.headers.contentType = ContentType.json;
-    req.write(jsonEncode(payload));
-    final resp = await req.close();
+    HttpClientResponse resp;
+    try {
+      final req = await _http.postUrl(_apiUri(method));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(payload));
+      resp = await req.close();
+    } on SocketException catch (e) {
+      throw SocketException(
+        '${e.message} — Could not reach $apiBaseUrl. Open "Proxy" in the top bar to use System Proxy or add a SOCKS5 / SOCKS4 / HTTP proxy.',
+      );
+    } on TimeoutException catch (_) {
+      throw TimeoutException(
+        'Connection to $apiBaseUrl timed out. Open "Proxy" in the top bar to use System Proxy or add a SOCKS5 / SOCKS4 / HTTP proxy.',
+      );
+    }
     final body = await utf8.decodeStream(resp);
 
     Map<String, dynamic> parsed;

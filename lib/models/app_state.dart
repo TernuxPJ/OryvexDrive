@@ -1,4 +1,5 @@
 import 'drive_node.dart';
+import 'proxy_config.dart';
 import 'sync_config.dart';
 import 'transfer_item.dart';
 
@@ -133,6 +134,10 @@ class AppState {
   final PreviewCacheInfo? previewCache;
   final ThumbnailPreloadInfo thumbnails;
   final UpdateBannerInfo? availableUpdate;
+  final ProxySettings proxySettings;
+  final Map<String, ProxyCheckStatus> proxyStatuses;
+  final ProxyEntry? detectedSystemProxy;
+  final ProxyEntry? activeProxy;
   final List<String> logs;
 
   const AppState({
@@ -168,6 +173,10 @@ class AppState {
     this.previewCache,
     this.thumbnails = const ThumbnailPreloadInfo(),
     this.availableUpdate,
+    this.proxySettings = const ProxySettings(),
+    this.proxyStatuses = const <String, ProxyCheckStatus>{},
+    this.detectedSystemProxy,
+    this.activeProxy,
     this.logs = const <String>[],
   });
 

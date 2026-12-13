@@ -63,7 +63,7 @@ class _OryvexDriveAppState extends State<OryvexDriveApp>
 
   Future<void> _setupTray() async {
     try {
-      await trayManager.setIcon('assets/icon.png');
+      await trayManager.setIcon('assets/app_icon.ico');
       await trayManager.setToolTip('${AppInfo.appName} by ${AppInfo.brandName}');
       await _refreshTrayMenu();
     } catch (_) {}
@@ -74,6 +74,7 @@ class _OryvexDriveAppState extends State<OryvexDriveApp>
     final state = widget.controller.state;
     final mounted = state.mounted;
     try {
+      final hasDriveAction = state.isLoggedIn || mounted != null;
       await trayManager.setContextMenu(
         Menu(
           items: <MenuItem>[
@@ -86,11 +87,13 @@ class _OryvexDriveAppState extends State<OryvexDriveApp>
                 key: 'explorer',
                 label: 'Open Drive (${mounted.letter}:) in Explorer',
               ),
-            MenuItem.separator(),
-            if (state.isLoggedIn && mounted == null)
-              MenuItem(key: 'mount', label: 'Mount Drive'),
-            if (mounted != null)
-              MenuItem(key: 'unmount', label: 'Unmount Drive'),
+            if (hasDriveAction) ...<MenuItem>[
+              MenuItem.separator(),
+              if (state.isLoggedIn && mounted == null)
+                MenuItem(key: 'mount', label: 'Mount Drive'),
+              if (mounted != null)
+                MenuItem(key: 'unmount', label: 'Unmount Drive'),
+            ],
             MenuItem.separator(),
             MenuItem(key: 'quit', label: 'Quit ${AppInfo.appName}'),
           ],
