@@ -1,0 +1,59 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
+
+# IntelliJ / VS Code
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+/build/
+
+# Windows build artifacts & generated plugin registrants
+windows/flutter/ephemeral/
+windows/flutter/generated_plugin_registrant.cc
+windows/flutter/generated_plugin_registrant.h
+windows/flutter/generated_plugins.cmake
+
+# Runtime vendor binaries (downloaded automatically in CI or local setup)
+vendor/rclone.exe
+vendor/winfsp.msi
+vendor/tdlib/
+vendor/*.dll
+vendor/*.exe
+vendor/*.msi
+vendor/*.zip
+
+# Installer & release outputs
+dist/
+installer/output/
+*.exe
+*.zip
+SHA256SUMS.txt
+
+# Secrets, sessions & local user data (never commit)
+.env
+.apikey.txt
+api_key.dat
+config.json
+*.session
+*.session-journal
+tdlib_db/
+oryvexdrive_data/

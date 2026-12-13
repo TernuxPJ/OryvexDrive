@@ -1,0 +1,271 @@
+name: Build & Release OryvexDrive
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "SemVer bump type"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - none
+
+permissions:
+  contents: write
+
+jobs:
+  version-and-tag:
+    if: "!contains(github.event.head_commit.message, '[skip ci]') && !contains(github.event.head_commit.message, '[release-sync]')"
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+      build_number: ${{ steps.calc.outputs.build_number }}
+    steps:
+      - name: Checkout full repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify zero secrets are tracked in git
+        run: |
+          FORBIDDEN=$(git ls-files | grep -E '(^\.env$|\.apikey\.txt$|api_key\.dat$|config\.json$|\.session$)' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Sensitive file(s) tracked in git:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+          echo "Security check passed: zero secret files tracked."
+
+      - name: Compute synchronized SemVer and update version files
+        id: calc
+        env:
+          BUMP_MODE: ${{ github.event.inputs.bump || 'patch' }}
+        run: |
+          python3 - << 'PY'
+          import os
+          import re
+          import subprocess
+
+          def run(cmd):
+              return subprocess.check_output(cmd, text=True).strip()
+
+          def parse_semver(s):
+              m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)', s.strip())
+              return tuple(int(m.group(i)) for i in (1, 2, 3)) if m else None
+
+          # Read pubspec.yaml version
+          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
+              pubspec = f.read()
+          m = re.search(r'^version:\s*(\d+\.\d+\.\d+)', pubspec, re.M)
+          if not m:
+              raise SystemExit('Could not parse version in pubspec.yaml')
+          pub_ver = parse_semver(m.group(1))
+
+          # Read latest SemVer git tag
+          tags_raw = run(['git', 'tag', '--list', 'v*']).splitlines()
+          semver_tags = [parse_semver(t) for t in tags_raw]
+          semver_tags = [t for t in semver_tags if t is not None]
+          latest_tag = max(semver_tags) if semver_tags else None
+
+          bump = os.environ.get('BUMP_MODE', 'patch')
+          if latest_tag is None:
+              next_ver = pub_ver
+          elif pub_ver > latest_tag:
+              next_ver = pub_ver
+          elif bump == 'none':
+              next_ver = latest_tag
+          elif bump == 'major':
+              next_ver = (latest_tag[0] + 1, 0, 0)
+          elif bump == 'minor':
+              next_ver = (latest_tag[0], latest_tag[1] + 1, 0)
+          else:
+              next_ver = (latest_tag[0], latest_tag[1], latest_tag[2] + 1)
+
+          version = f'{next_ver[0]}.{next_ver[1]}.{next_ver[2]}'
+          tag = f'v{version}'
+          build_number = int(run(['git', 'rev-list', '--count', 'HEAD']))
+
+          # 1. Sync pubspec.yaml
+          pubspec_new = re.sub(
+              r'^version:\s*[^\s]+',
+              f'version: {version}+{build_number}',
+              pubspec,
+              count=1,
+              flags=re.M,
+          )
+          with open('pubspec.yaml', 'w', encoding='utf-8') as f:
+              f.write(pubspec_new)
+
+          # 2. Sync windows/runner/Runner.rc
+          rc_path = 'windows/runner/Runner.rc'
+          with open(rc_path, 'r', encoding='utf-8') as f:
+              rc = f.read()
+          rc = re.sub(
+              r'#define VERSION_AS_NUMBER\s+\d+,\d+,\d+,\d+',
+              f'#define VERSION_AS_NUMBER {next_ver[0]},{next_ver[1]},{next_ver[2]},{build_number}',
+              rc,
+          )
+          rc = re.sub(
+              r'#define VERSION_AS_STRING\s+"[^"]+"',
+              f'#define VERSION_AS_STRING "{version}"',
+              rc,
+          )
+          with open(rc_path, 'w', encoding='utf-8') as f:
+              f.write(rc)
+
+          # 3. Sync installer/oryvexdrive.iss
+          iss_path = 'installer/oryvexdrive.iss'
+          with open(iss_path, 'r', encoding='utf-8') as f:
+              iss = f.read()
+          iss = re.sub(
+              r'#define MyAppVersion\s+"[^"]+"',
+              f'#define MyAppVersion "{version}"',
+              iss,
+          )
+          with open(iss_path, 'w', encoding='utf-8') as f:
+              f.write(iss)
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'version={version}\n')
+              out.write(f'tag={tag}\n')
+              out.write(f'build_number={build_number}\n')
+          print(f'Synchronized version: {version}+{build_number} ({tag})')
+          PY
+
+      - name: Commit synchronized version files and push Git tag
+        env:
+          VERSION: ${{ steps.calc.outputs.version }}
+          TAG: ${{ steps.calc.outputs.tag }}
+        run: |
+          git config user.name "Oryvex Release Bot"
+          git config user.email "oryvex_official@proton.me"
+          git add pubspec.yaml windows/runner/Runner.rc installer/oryvexdrive.iss
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): bump and sync version to ${TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+          if git rev-parse "${TAG}" >/dev/null 2>&1; then
+            git tag -d "${TAG}"
+            git push origin ":refs/tags/${TAG}" || true
+          fi
+          git tag -a "${TAG}" -m "Release OryvexDrive ${TAG}"
+          git push origin "${TAG}"
+
+  build-and-release:
+    needs: version-and-tag
+    runs-on: windows-latest
+    steps:
+      - name: Checkout synchronized release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version-and-tag.outputs.tag }}
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
+      - name: Download runtime vendor dependencies (rclone, WinFsp, TDLib)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path vendor, vendor/tdlib | Out-Null
+
+          # 1. Download latest official rclone (Windows amd64)
+          $rcloneRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/rclone/rclone/releases/latest"
+          $rcloneAsset = $rcloneRelease.assets | Where-Object { $_.name -match 'windows-amd64\.zip$' } | Select-Object -First 1
+          Invoke-WebRequest -Uri $rcloneAsset.browser_download_url -OutFile "vendor/rclone.zip"
+          Expand-Archive -Path "vendor/rclone.zip" -DestinationPath "vendor/rclone_extract" -Force
+          Get-ChildItem -Path "vendor/rclone_extract" -Recurse -Filter "rclone.exe" | Select-Object -First 1 | Copy-Item -Destination "vendor/rclone.exe" -Force
+          Remove-Item -Recurse -Force "vendor/rclone.zip", "vendor/rclone_extract"
+
+          # 2. Download latest official WinFsp MSI
+          $winfspRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/winfsp/winfsp/releases/latest"
+          $winfspAsset = $winfspRelease.assets | Where-Object { $_.name -match '\.msi$' } | Select-Object -First 1
+          Invoke-WebRequest -Uri $winfspAsset.browser_download_url -OutFile "vendor/winfsp.msi"
+
+          # 3. Download prebuilt Windows x64 TDLib (tdjson.dll + OpenSSL/zlib DLLs)
+          $tdRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/ForNeVeR/tdlib.native/releases/latest"
+          $tdAsset = $tdRelease.assets | Where-Object { $_.name -match 'win-x64.*\.zip$' } | Select-Object -First 1
+          if ($tdAsset) {
+            Invoke-WebRequest -Uri $tdAsset.browser_download_url -OutFile "vendor/tdlib.zip"
+            Expand-Archive -Path "vendor/tdlib.zip" -DestinationPath "vendor/tdlib_extract" -Force
+            Get-ChildItem -Path "vendor/tdlib_extract" -Recurse -Filter "*.dll" | Copy-Item -Destination "vendor/tdlib/" -Force
+            Remove-Item -Recurse -Force "vendor/tdlib.zip", "vendor/tdlib_extract"
+          } else {
+            Write-Warning "No prebuilt win-x64 TDLib asset found in latest release; verify tdjson.dll availability."
+          }
+
+      - name: Install dependencies, analyze, and run unit tests
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Build Flutter Windows Release
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version-and-tag.outputs.version }}
+          BUILD_NUMBER: ${{ needs.version-and-tag.outputs.build_number }}
+        run: |
+          flutter build windows --release `
+            --build-name=$env:VERSION `
+            --build-number=$env:BUILD_NUMBER `
+            --dart-define=APP_VERSION=$env:VERSION
+
+      - name: Stage runtime binaries into Release bundle
+        shell: pwsh
+        run: |
+          $bundle = "build/windows/x64/runner/Release"
+          Copy-Item -Path "vendor/rclone.exe" -Destination $bundle -Force
+          Copy-Item -Path "vendor/winfsp.msi" -Destination $bundle -Force
+          Get-ChildItem -Path "vendor/tdlib" -Filter "*.dll" | Copy-Item -Destination $bundle -Force
+
+      - name: Package Inno Setup Installer and Portable ZIP + SHA256SUMS
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version-and-tag.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # Compile Inno Setup installer
+          iscc "installer/oryvexdrive.iss"
+          $setupVersioned = "dist/OryvexDrive-v$($env:VERSION)-Setup.exe"
+          $setupAlias = "dist/OryvexDrive-Setup.exe"
+          Copy-Item "installer/output/OryvexDrive-v$($env:VERSION)-Setup.exe" $setupVersioned -Force
+          Copy-Item $setupVersioned $setupAlias -Force
+
+          # Package Portable ZIP
+          $portableVersioned = "dist/OryvexDrive-v$($env:VERSION)-Portable.zip"
+          $portableAlias = "dist/OryvexDrive-Portable.zip"
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath $portableVersioned -Force
+          Copy-Item $portableVersioned $portableAlias -Force
+
+          # Generate SHA256SUMS.txt
+          $checksums = Get-ChildItem -Path dist -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          }
+          $checksums | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version-and-tag.outputs.tag }}
+          name: "OryvexDrive ${{ needs.version-and-tag.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            dist/OryvexDrive-v${{ needs.version-and-tag.outputs.version }}-Setup.exe
+            dist/OryvexDrive-Setup.exe
+            dist/OryvexDrive-v${{ needs.version-and-tag.outputs.version }}-Portable.zip
+            dist/OryvexDrive-Portable.zip
+            dist/SHA256SUMS.txt
