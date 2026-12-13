@@ -168,6 +168,21 @@ jobs:
         with:
           ref: ${{ needs.version-and-tag.outputs.tag }}
 
+      - name: Ensure unzip is available on Windows runner
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+          $unzipCmd = (Get-Command unzip -ErrorAction SilentlyContinue).Source
+          if ($unzipCmd) {
+            $dir = Split-Path -Parent $unzipCmd
+            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            Write-Host "Found unzip at: $unzipCmd"
+          } else {
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
       - name: Setup Flutter (stable)
         uses: subosito/flutter-action@v2
         with:
@@ -176,11 +191,17 @@ jobs:
 
       - name: Download runtime vendor dependencies (rclone, WinFsp, TDLib)
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Force -Path vendor, vendor/tdlib | Out-Null
+          $ghHeaders = @{
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            "User-Agent"  = "OryvexDrive-CI"
+          }
 
           # 1. Download latest official rclone (Windows amd64)
-          $rcloneRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/rclone/rclone/releases/latest"
+          $rcloneRelease = Invoke-RestMethod -Headers $ghHeaders -Uri "https://api.github.com/repos/rclone/rclone/releases/latest"
           $rcloneAsset = $rcloneRelease.assets | Where-Object { $_.name -match 'windows-amd64\.zip$' } | Select-Object -First 1
           Invoke-WebRequest -Uri $rcloneAsset.browser_download_url -OutFile "vendor/rclone.zip"
           Expand-Archive -Path "vendor/rclone.zip" -DestinationPath "vendor/rclone_extract" -Force
@@ -188,12 +209,12 @@ jobs:
           Remove-Item -Recurse -Force "vendor/rclone.zip", "vendor/rclone_extract"
 
           # 2. Download latest official WinFsp MSI
-          $winfspRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/winfsp/winfsp/releases/latest"
+          $winfspRelease = Invoke-RestMethod -Headers $ghHeaders -Uri "https://api.github.com/repos/winfsp/winfsp/releases/latest"
           $winfspAsset = $winfspRelease.assets | Where-Object { $_.name -match '\.msi$' } | Select-Object -First 1
           Invoke-WebRequest -Uri $winfspAsset.browser_download_url -OutFile "vendor/winfsp.msi"
 
           # 3. Download prebuilt Windows x64 TDLib (tdjson.dll + OpenSSL/zlib DLLs)
-          $tdRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/ForNeVeR/tdlib.native/releases/latest"
+          $tdRelease = Invoke-RestMethod -Headers $ghHeaders -Uri "https://api.github.com/repos/ForNeVeR/tdlib.native/releases/latest"
           $tdAsset = $tdRelease.assets | Where-Object { $_.name -match 'win-x64.*\.zip$' } | Select-Object -First 1
           if ($tdAsset) {
             Invoke-WebRequest -Uri $tdAsset.browser_download_url -OutFile "vendor/tdlib.zip"
@@ -238,7 +259,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           # Compile Inno Setup installer
-          iscc "installer/oryvexdrive.iss"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+            if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          }
+          & $iscc "installer/oryvexdrive.iss"
           $setupVersioned = "dist/OryvexDrive-v$($env:VERSION)-Setup.exe"
           $setupAlias = "dist/OryvexDrive-Setup.exe"
           Copy-Item "installer/output/OryvexDrive-v$($env:VERSION)-Setup.exe" $setupVersioned -Force
