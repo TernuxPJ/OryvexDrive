@@ -95,7 +95,7 @@ class ConfigStore {
   String get driveLetter => (_data['driveLetter'] as String?) ?? 'T';
   int get cacheSizeGb => (_data['cacheSizeGb'] as num?)?.toInt() ?? 10;
   String get uploadMode =>
-      (_data['uploadMode'] as String?) == 'cache' ? 'cache' : 'direct';
+      (_data['uploadMode'] as String?) == 'direct' ? 'direct' : 'cache';
   String get cacheDir => (_data['cacheDir'] as String?) ?? '';
   int get previewCacheMb => (_data['previewCacheMb'] as num?)?.toInt() ?? 1024;
   bool get autoMount => (_data['autoMount'] as bool?) ?? true;

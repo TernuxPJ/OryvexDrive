@@ -581,9 +581,15 @@ class TelegramBotService implements DriveStorageBackend {
 
     req.add(prefixBytes);
     var sent = 0;
+    var sinceFlush = 0;
     await for (final chunk in file.openRead()) {
       req.add(chunk);
       sent += chunk.length;
+      sinceFlush += chunk.length;
+      if (sinceFlush >= 512 * 1024) {
+        await req.flush();
+        sinceFlush = 0;
+      }
       onProgress?.call(sent);
     }
     req.add(suffixBytes);

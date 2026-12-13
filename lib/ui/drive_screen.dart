@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../core/app_info.dart';
@@ -341,44 +342,101 @@ class _DriveScreenState extends State<DriveScreen> {
     );
   }
 
+  Future<void> _pickAndUploadFiles() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(allowMultiple: true);
+      if (result == null || result.files.isEmpty) return;
+      final paths = result.paths.whereType<String>().toList();
+      if (paths.isEmpty) return;
+      await widget.controller.uploadLocalFiles(paths);
+      _showSnack(
+        paths.length == 1
+            ? 'Uploading 1 file in background...'
+            : 'Uploading ${paths.length} files in background...',
+      );
+    } catch (e) {
+      _showSnack(e.toString(), isError: true);
+    }
+  }
+
+  String _formatSpeed(double bytesPerSec) {
+    if (bytesPerSec <= 0) return '';
+    return '${formatBytes(bytesPerSec.round())}/s';
+  }
+
   Widget _buildTransfersCard(List<TransferItem> transfers) {
+    final anyRunning = transfers.any((t) => t.canControl && !t.paused && !t.cancelled);
+    final anyPaused = transfers.any((t) => t.canControl && t.paused && !t.cancelled);
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Row(
+            Row(
               children: <Widget>[
-                Icon(Icons.swap_vert_rounded, size: 18, color: AppTheme.cyanBright),
-                SizedBox(width: 8),
-                Text(
+                const Icon(Icons.swap_vert_rounded, size: 18, color: AppTheme.cyanBright),
+                const SizedBox(width: 8),
+                const Text(
                   'Active Transfers',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+                const Spacer(),
+                if (anyRunning)
+                  TextButton.icon(
+                    onPressed: widget.controller.pauseAllTransfers,
+                    icon: const Icon(Icons.pause_rounded, size: 16),
+                    label: const Text('Pause All'),
+                  )
+                else if (anyPaused)
+                  TextButton.icon(
+                    onPressed: widget.controller.resumeAllTransfers,
+                    icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                    label: const Text('Resume All'),
+                  ),
+                if (transfers.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 4),
+                  TextButton.icon(
+                    onPressed: widget.controller.cancelAllTransfers,
+                    style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    label: const Text('Cancel All'),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                FilledButton.tonalIcon(
+                  onPressed: _pickAndUploadFiles,
+                  icon: const Icon(Icons.upload_file_rounded, size: 16),
+                  label: const Text('Upload Files'),
                 ),
               ],
             ),
             const SizedBox(height: 14),
             if (transfers.isEmpty)
               const Text(
-                'No active transfers right now.',
+                'No active transfers. Click "Upload Files" for fast background uploads with Pause/Cancel, or copy files into the mounted drive.',
                 style: TextStyle(fontSize: 13, color: AppTheme.textMuted),
               )
             else
-              ...transfers.map(
-                (t) => Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
+              ...transfers.map((t) {
+                final speed = _formatSpeed(t.speedBytesPerSec);
+                final pct = t.total > 0 ? '${(t.progress * 100).toStringAsFixed(0)}%' : '';
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Row(
                         children: <Widget>[
                           Icon(
-                            t.type == 'uploading'
-                                ? Icons.upload_rounded
-                                : Icons.download_rounded,
-                            size: 15,
-                            color: AppTheme.cyanBright,
+                            t.paused
+                                ? Icons.pause_circle_outline_rounded
+                                : (t.type == 'uploading'
+                                    ? Icons.upload_rounded
+                                    : Icons.download_rounded),
+                            size: 16,
+                            color: t.paused ? AppTheme.warning : AppTheme.cyanBright,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -391,9 +449,45 @@ class _DriveScreenState extends State<DriveScreen> {
                               ),
                             ),
                           ),
+                          if (t.statusLabel != null) ...<Widget>[
+                            Container(
+                              margin: const EdgeInsets.only(right: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (t.paused
+                                        ? AppTheme.warning
+                                        : AppTheme.cyanPrimary)
+                                    .withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                t.statusLabel!,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: t.paused
+                                      ? AppTheme.warning
+                                      : AppTheme.cyanBright,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (speed.isNotEmpty && !t.paused) ...<Widget>[
+                            Text(
+                              '$speed  •  ',
+                              style: const TextStyle(
+                                fontFamily: AppTheme.monoFont,
+                                fontSize: 11.5,
+                                color: AppTheme.cyanBright,
+                              ),
+                            ),
+                          ],
                           Text(
                             t.total > 0
-                                ? '${formatBytes(t.done)} / ${formatBytes(t.total)}'
+                                ? '${formatBytes(t.done)} / ${formatBytes(t.total)} ($pct)'
                                 : formatBytes(t.done),
                             style: const TextStyle(
                               fontFamily: AppTheme.monoFont,
@@ -401,19 +495,62 @@ class _DriveScreenState extends State<DriveScreen> {
                               color: AppTheme.textSecondary,
                             ),
                           ),
+                          if (t.canControl && !t.cancelled) ...<Widget>[
+                            const SizedBox(width: 6),
+                            IconButton(
+                              tooltip: t.paused ? 'Resume' : 'Pause',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              onPressed: () => t.paused
+                                  ? widget.controller.resumeTransfer(t.id)
+                                  : widget.controller.pauseTransfer(t.id),
+                              icon: Icon(
+                                t.paused
+                                    ? Icons.play_arrow_rounded
+                                    : Icons.pause_rounded,
+                                size: 17,
+                                color: t.paused
+                                    ? AppTheme.success
+                                    : AppTheme.textSecondary,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Cancel',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              onPressed: () =>
+                                  widget.controller.cancelTransfer(t.id),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                size: 17,
+                                color: AppTheme.danger,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 6),
-                      LinearProgressIndicator(
-                        value: t.total > 0 ? t.progress : null,
-                        minHeight: 5,
-                        color: AppTheme.cyanPrimary,
-                        backgroundColor: AppTheme.bgElevated,
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: t.total > 0 ? t.progress : null,
+                          minHeight: 5,
+                          color: t.paused ? AppTheme.warning : AppTheme.cyanPrimary,
+                          backgroundColor: AppTheme.bgElevated,
+                        ),
                       ),
                     ],
                   ),
-                ),
-              ),
+                );
+              }),
           ],
         ),
       ),

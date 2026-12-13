@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:launch_at_startup/launch_at_startup.dart';
@@ -65,6 +66,10 @@ class EngineController extends ChangeNotifier {
   String? _qrLink;
   List<String> _freeLetters = <String>['T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
   UpdateBannerInfo? _availableUpdate;
+  final Map<String, TransferItem> _directTransfers = <String, TransferItem>{};
+  final Map<String, TransferControl> _directControls = <String, TransferControl>{};
+  final Random _uploadRandom = Random.secure();
+  int _directTransferSeq = 0;
   ProxySettings _proxySettings = const ProxySettings();
   final Map<String, ProxyCheckStatus> _proxyStatuses =
       <String, ProxyCheckStatus>{};
@@ -238,18 +243,21 @@ class EngineController extends ChangeNotifier {
   }
 
   List<TransferItem> _visibleTransfers() {
+    final list = <TransferItem>[..._directTransfers.values];
     final server = _webdav;
-    if (server == null) return const <TransferItem>[];
-    final currentThumbFile = thumbnails.currentPath != null
-        ? p.posix.basename(thumbnails.currentPath!)
-        : null;
-    return server.activeTransfers.values
-        .where(
+    if (server != null) {
+      final currentThumbFile = thumbnails.currentPath != null
+          ? p.posix.basename(thumbnails.currentPath!)
+          : null;
+      list.addAll(
+        server.activeTransfers.values.where(
           (t) =>
               t.type != 'downloading' ||
               (t.name != currentThumbFile && t.done >= 8 * 1024 * 1024),
-        )
-        .toList();
+        ),
+      );
+    }
+    return list;
   }
 
   EncryptionStatus _encryptionStatus() {
@@ -1061,6 +1069,248 @@ class EngineController extends ChangeNotifier {
     );
   }
 
+  // -------------------- Direct In-App Upload & Transfer Controls --------------------
+
+  void pauseTransfer(String id) {
+    final ctrl = _directControls[id];
+    final item = _directTransfers[id];
+    if (ctrl != null && item != null) {
+      ctrl.pause();
+      item.paused = true;
+      item.speedBytesPerSec = 0;
+      item.statusLabel = 'Paused';
+      _emitNow();
+      return;
+    }
+    _webdav?.pauseTransfer(id);
+  }
+
+  void resumeTransfer(String id) {
+    final ctrl = _directControls[id];
+    final item = _directTransfers[id];
+    if (ctrl != null && item != null) {
+      ctrl.resume();
+      item.paused = false;
+      item.statusLabel = null;
+      _emitNow();
+      return;
+    }
+    _webdav?.resumeTransfer(id);
+  }
+
+  void cancelTransfer(String id) {
+    final ctrl = _directControls[id];
+    final item = _directTransfers[id];
+    if (ctrl != null && item != null) {
+      item.cancelled = true;
+      item.paused = false;
+      item.statusLabel = 'Cancelling...';
+      ctrl.cancel();
+      _emitNow();
+      return;
+    }
+    _webdav?.cancelTransfer(id);
+  }
+
+  void pauseAllTransfers() {
+    for (final t in _visibleTransfers()) {
+      if (t.canControl && !t.paused && !t.cancelled) {
+        pauseTransfer(t.id);
+      }
+    }
+  }
+
+  void resumeAllTransfers() {
+    for (final t in _visibleTransfers()) {
+      if (t.canControl && t.paused && !t.cancelled) {
+        resumeTransfer(t.id);
+      }
+    }
+  }
+
+  void cancelAllTransfers() {
+    for (final t in _visibleTransfers()) {
+      if (t.canControl && !t.cancelled) {
+        cancelTransfer(t.id);
+      }
+    }
+  }
+
+  /// Uploads local files directly to Telegram in the background without freezing Windows Explorer.
+  Future<void> uploadLocalFiles(
+    List<String> filePaths, {
+    String targetDir = '/',
+  }) async {
+    final storage = _activeStorage;
+    if (storage == null) throw StateError('Sign in to Telegram first.');
+
+    for (final rawPath in filePaths) {
+      final file = File(rawPath);
+      if (!await file.exists()) continue;
+      unawaited(_uploadSingleLocalFile(file, targetDir: targetDir));
+    }
+  }
+
+  Future<void> _uploadSingleLocalFile(
+    File file, {
+    required String targetDir,
+  }) async {
+    final storage = _activeStorage;
+    if (storage == null) return;
+
+    final name = p.basename(file.path);
+    final totalSize = await file.length();
+    final cleanDir = targetDir.endsWith('/') ? targetDir : '$targetDir/';
+    final targetPath = '$cleanDir$name';
+
+    final maxPart = _botTg != null
+        ? TelegramBotService.maxPartSizeBytes
+        : WebDavServer.defaultMaxPartSizeBytes;
+    final totalParts =
+        totalSize > 0 ? ((totalSize / maxPart).ceil().clamp(1, 9999)) : 1;
+    final encKey = config.encryptUploads ? _activeEncryptionKey : null;
+
+    final id = 'direct_${++_directTransferSeq}';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final item = TransferItem(
+      id: id,
+      type: 'uploading',
+      name: name,
+      total: totalSize,
+      startedAtMs: nowMs,
+      lastNotifiedMs: nowMs,
+      statusLabel: totalParts > 1 ? 'Part 1/$totalParts' : null,
+      canControl: true,
+    );
+    final control = TransferControl();
+    _directTransfers[id] = item;
+    _directControls[id] = control;
+    _emitNow();
+
+    final parts = <FilePart>[];
+    StreamingUploadHandle? currentUpload;
+    var uploadedPriorParts = 0;
+
+    try {
+      final targetChannel = _botTg == null
+          ? await channelFolders.resolveChannelForPath(targetPath)
+          : null;
+
+      final raf = await file.open(mode: FileMode.read);
+      try {
+        var offset = 0;
+        var partIdx = 0;
+        const readBufSize = 256 * 1024; // 256 KB smooth chunks
+
+        while (offset < totalSize || (totalSize == 0 && partIdx == 0)) {
+          await control.checkpoint();
+          final partLimit =
+              (totalSize - offset).clamp(0, maxPart);
+          final isMulti = totalParts > 1;
+          final tgFileName = encKey != null
+              ? '${List<int>.generate(8, (_) => _uploadRandom.nextInt(256)).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}.odx'
+              : (isMulti
+                  ? '$name.part${(partIdx + 1).toString().padLeft(3, '0')}'
+                  : name);
+
+          item.statusLabel = isMulti ? 'Part ${partIdx + 1}/$totalParts' : null;
+          _scheduleEmit();
+
+          currentUpload = storage.startUpload(
+            fileName: tgFileName,
+            expectedSize: partLimit,
+            targetChat: targetChannel,
+            encryptionKey: encKey,
+            onProgress: (sent) {
+              item.done = (uploadedPriorParts + sent).clamp(0, totalSize);
+              final now = DateTime.now().millisecondsSinceEpoch;
+              final elapsed =
+                  ((now - item.startedAtMs) / 1000.0).clamp(0.1, 999999.0);
+              item.speedBytesPerSec = item.paused ? 0 : item.done / elapsed;
+              if (now - item.lastNotifiedMs > 350) {
+                item.lastNotifiedMs = now;
+                _scheduleEmit();
+              }
+            },
+          );
+
+          var writtenInPart = 0;
+          while (writtenInPart < partLimit) {
+            await control.checkpoint();
+            final toRead = (partLimit - writtenInPart) < readBufSize
+                ? (partLimit - writtenInPart)
+                : readBufSize;
+            final chunk = await raf.read(toRead);
+            if (chunk.isEmpty) break;
+            await currentUpload.write(chunk);
+            writtenInPart += chunk.length;
+            offset += chunk.length;
+          }
+
+          await control.checkpoint();
+          final caption = encKey != null
+              ? 'OryvexDrive (encrypted file)'
+              : '$targetPath${isMulti ? ' (part ${partIdx + 1}/$totalParts)' : ''}';
+          final result = await currentUpload.finish(caption);
+          currentUpload = null;
+          uploadedPriorParts += result.size;
+          item.done = uploadedPriorParts.clamp(0, totalSize);
+          parts.add(
+            FilePart(
+              msgId: result.msgId,
+              size: result.size,
+              chat: targetChannel,
+              owned: targetChannel != null,
+              encryptionIv: result.encryptionIv,
+              fileId: result.fileId,
+            ),
+          );
+          partIdx++;
+          if (totalSize == 0) break;
+        }
+      } finally {
+        await raf.close();
+      }
+
+      final oldParts =
+          index.putFile(targetPath, size: totalSize, parts: parts);
+      final elapsedSec =
+          ((DateTime.now().millisecondsSinceEpoch - item.startedAtMs) / 1000.0)
+              .clamp(0.1, 999999.0);
+      final mb = (totalSize / 1048576.0).toStringAsFixed(1);
+      logger.info(
+        'Uploaded directly to Telegram: $targetPath ($mb MB in ${elapsedSec.round()}s${encKey != null ? ', encrypted' : ''})',
+      );
+      if (oldParts.isNotEmpty) {
+        unawaited(deleteOrphanParts(oldParts).catchError((_) {}));
+      }
+    } on TransferCancelledException {
+      await currentUpload?.cancel();
+      if (parts.isNotEmpty) {
+        unawaited(
+          storage
+              .deleteMessages(parts.map((pt) => pt.msgId).toList())
+              .catchError((_) {}),
+        );
+      }
+      logger.info('Upload cancelled: $name');
+    } catch (e) {
+      await currentUpload?.cancel();
+      if (parts.isNotEmpty) {
+        unawaited(
+          storage
+              .deleteMessages(parts.map((pt) => pt.msgId).toList())
+              .catchError((_) {}),
+        );
+      }
+      logger.error('Direct upload failed ($name): $e');
+    } finally {
+      _directControls.remove(id);
+      _directTransfers.remove(id);
+      _emitNow();
+    }
+  }
+
   Future<void> deleteOrphanParts(List<FilePart> parts) async {
     if (_webdav != null && parts.isNotEmpty) {
       await _webdav!.deleteOrphanParts(parts);
@@ -1655,6 +1905,7 @@ class EngineController extends ChangeNotifier {
 
   Future<void> shutdown() async {
     _stopBackgroundTimers();
+    cancelAllTransfers();
     thumbnails.stop();
     await mounter.unmount();
     if (_backupTimer != null && index.rev > 0) {

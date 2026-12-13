@@ -69,6 +69,42 @@ class WebDavServer {
   HttpServer? _server;
   int port = 0;
   final Map<String, TransferItem> activeTransfers = <String, TransferItem>{};
+  final Map<String, TransferControl> _transferControls = <String, TransferControl>{};
+
+  void pauseTransfer(String id) {
+    final ctrl = _transferControls[id];
+    final item = activeTransfers[id];
+    if (ctrl != null && item != null) {
+      ctrl.pause();
+      item.paused = true;
+      item.speedBytesPerSec = 0;
+      item.statusLabel = 'Paused';
+      onActivityChanged?.call();
+    }
+  }
+
+  void resumeTransfer(String id) {
+    final ctrl = _transferControls[id];
+    final item = activeTransfers[id];
+    if (ctrl != null && item != null) {
+      ctrl.resume();
+      item.paused = false;
+      item.statusLabel = null;
+      onActivityChanged?.call();
+    }
+  }
+
+  void cancelTransfer(String id) {
+    final ctrl = _transferControls[id];
+    final item = activeTransfers[id];
+    if (ctrl != null && item != null) {
+      item.cancelled = true;
+      item.paused = false;
+      item.statusLabel = 'Cancelling...';
+      ctrl.cancel();
+      onActivityChanged?.call();
+    }
+  }
   final Random _random = Random.secure();
 
   WebDavServer({
@@ -475,7 +511,20 @@ class WebDavServer {
     } catch (e) {
       log('Failed to read ${node.path}: $e');
       rethrow;
+    } on TransferCancelledException {
+      await currentUpload?.cancel();
+      if (parts.isNotEmpty) {
+        unawaited(
+          storage
+              .deleteMessages(parts.map((pt) => pt.msgId).toList(), targetChannel)
+              .catchError((_) {}),
+        );
+      }
+      log('Upload cancelled: $targetPath');
+      res.statusCode = 499;
+      await res.close();
     } finally {
+      _transferControls.remove(transfer.id);
       _untrackTransfer(transfer);
     }
   }
@@ -530,6 +579,8 @@ class WebDavServer {
     final encKey = hooks.getEncryptionKey?.call();
     final parts = <FilePart>[];
     final transfer = _trackTransfer('uploading', name, expectedTotal ?? 0);
+    final control = TransferControl();
+    _transferControls[transfer.id] = control;
 
     ChatRef? targetChannel;
     StreamingUploadHandle? currentUpload;
@@ -562,7 +613,9 @@ class WebDavServer {
           onProgress: (sent) {
             transfer.done = uploadedPriorParts + sent;
             final now = DateTime.now().millisecondsSinceEpoch;
-            if (now - transfer.lastNotifiedMs > 800) {
+            final elapsed = ((now - transfer.startedAtMs) / 1000.0).clamp(0.1, 999999.0);
+            transfer.speedBytesPerSec = transfer.paused ? 0 : transfer.done / elapsed;
+            if (now - transfer.lastNotifiedMs > 400) {
               transfer.lastNotifiedMs = now;
               onActivityChanged?.call();
             }
@@ -593,8 +646,10 @@ class WebDavServer {
       }
 
       await for (final rawChunk in req) {
+        await control.checkpoint();
         var chunk = rawChunk;
         while (chunk.isNotEmpty) {
+          await control.checkpoint();
           if (currentUpload == null) openNextPart();
           final remainingSpace = maxPartSizeBytes - writtenInPart;
           final take =
@@ -603,11 +658,13 @@ class WebDavServer {
           writtenInPart += take;
           chunk = chunk.sublist(take);
           if (writtenInPart >= maxPartSizeBytes) {
+            await control.checkpoint();
             await closeCurrentPart();
           }
         }
       }
 
+      await control.checkpoint();
       if (currentUpload != null && writtenInPart > 0) {
         await closeCurrentPart();
       }
