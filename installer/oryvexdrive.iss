@@ -2,7 +2,7 @@
 ; Copyright (c) 2026 Oryvex
 
 #define MyAppName "OryvexDrive"
-#define MyAppVersion "1.0.6"
+#define MyAppVersion "1.0.0"
 #define MyAppPublisher "Oryvex"
 #define MyAppURL "https://github.com/oryvexofficial/OryvexDrive"
 #define MyAppExeName "OryvexDrive.exe"

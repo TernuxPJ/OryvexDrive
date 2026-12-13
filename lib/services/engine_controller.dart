@@ -98,8 +98,6 @@ class EngineController extends ChangeNotifier {
     config = ConfigStore(filePath: p.join(dataDir, 'config.json'))..load();
     apiKeyService = ApiKeyService(config);
     _proxySettings = config.proxySettings;
-    await refreshSystemProxy();
-    _activeProxy = await _resolveEffectiveProxy();
     index = IndexStoreService(p.join(dataDir, 'index.json'));
     updateChecker = UpdateCheckerService();
 
@@ -144,6 +142,18 @@ class EngineController extends ChangeNotifier {
         appPath: Platform.resolvedExecutable,
       );
     }
+
+    try {
+      _detectedSystemProxy = await ProxyService.detectSystemProxy()
+          .timeout(const Duration(seconds: 2), onTimeout: () => null);
+    } catch (_) {
+      _detectedSystemProxy = null;
+    }
+    _activeProxy = _proxySettings.mode == ProxyMode.disabled
+        ? null
+        : (_proxySettings.mode == ProxyMode.system
+            ? _detectedSystemProxy
+            : _proxySettings.activeCustomProxy);
 
     await refreshDriveLetters();
     _emitNow();
