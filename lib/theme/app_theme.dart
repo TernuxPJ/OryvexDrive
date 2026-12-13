@@ -22,7 +22,7 @@ class AppTheme {
   static const String monoFont = 'RobotoMono';
 
   static ThemeData buildDarkTheme() {
-    final colorScheme = const ColorScheme.dark(
+    const colorScheme = ColorScheme.dark(
       primary: cyanPrimary,
       secondary: cyanBright,
       surface: bgSurface,
@@ -40,7 +40,7 @@ class AppTheme {
       scaffoldBackgroundColor: bgBase,
       colorScheme: colorScheme,
       dividerColor: borderSubtle,
-      cardTheme: CardTheme(
+      cardTheme: CardThemeData(
         color: bgSurface,
         elevation: 0,
         margin: EdgeInsets.zero,

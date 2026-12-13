@@ -43,7 +43,7 @@ Name: "installwinfsp"; Description: "Install WinFsp filesystem driver (recommend
 [Files]
 Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\vendor\rclone.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\vendor\tdlib\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\vendor\tdlib\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\vendor\winfsp.msi"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

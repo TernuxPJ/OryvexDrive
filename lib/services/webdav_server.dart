@@ -590,9 +590,7 @@ class WebDavServer {
       }
 
       await for (final rawChunk in req) {
-        var chunk = rawChunk is Uint8List
-            ? rawChunk
-            : Uint8List.fromList(rawChunk);
+        var chunk = rawChunk;
         while (chunk.isNotEmpty) {
           if (currentUpload == null) openNextPart();
           final remainingSpace = maxPartSizeBytes - writtenInPart;

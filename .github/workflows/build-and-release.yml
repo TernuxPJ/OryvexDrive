@@ -222,7 +222,15 @@ jobs:
             Get-ChildItem -Path "vendor/tdlib_extract" -Recurse -Filter "*.dll" | Copy-Item -Destination "vendor/tdlib/" -Force
             Remove-Item -Recurse -Force "vendor/tdlib.zip", "vendor/tdlib_extract"
           } else {
-            Write-Warning "No prebuilt win-x64 TDLib asset found in latest release; verify tdjson.dll availability."
+            Write-Host "Fetching TDLib win-x64 native DLLs from NuGet (tdlib.native.win-x64)..."
+            try {
+              Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/tdlib.native.win-x64" -OutFile "vendor/tdlib.zip"
+              Expand-Archive -Path "vendor/tdlib.zip" -DestinationPath "vendor/tdlib_extract" -Force
+              Get-ChildItem -Path "vendor/tdlib_extract" -Recurse -Filter "*.dll" | Copy-Item -Destination "vendor/tdlib/" -Force
+              Remove-Item -Recurse -Force "vendor/tdlib.zip", "vendor/tdlib_extract"
+            } catch {
+              Write-Warning "Could not fetch tdlib.native.win-x64 from NuGet: $_"
+            }
           }
 
       - name: Install dependencies, analyze, and run unit tests
