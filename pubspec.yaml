@@ -1,7 +1,7 @@
 name: oryvex_drive
 description: Unlimited Telegram cloud drive mounted as a native Windows drive letter, built by Oryvex.
 publish_to: "none"
-version: 1.0.0+1
+version: 1.0.8+16
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
