@@ -511,20 +511,7 @@ class WebDavServer {
     } catch (e) {
       log('Failed to read ${node.path}: $e');
       rethrow;
-    } on TransferCancelledException {
-      await currentUpload?.cancel();
-      if (parts.isNotEmpty) {
-        unawaited(
-          storage
-              .deleteMessages(parts.map((pt) => pt.msgId).toList(), targetChannel)
-              .catchError((_) {}),
-        );
-      }
-      log('Upload cancelled: $targetPath');
-      res.statusCode = 499;
-      await res.close();
     } finally {
-      _transferControls.remove(transfer.id);
       _untrackTransfer(transfer);
     }
   }
@@ -689,6 +676,18 @@ class WebDavServer {
       unawaited(deleteOrphanParts(oldParts, graceDelay: const Duration(minutes: 2)));
       res.statusCode = existing != null ? HttpStatus.noContent : HttpStatus.created;
       await res.close();
+    } on TransferCancelledException {
+      await currentUpload?.cancel();
+      if (parts.isNotEmpty) {
+        unawaited(
+          storage
+              .deleteMessages(parts.map((pt) => pt.msgId).toList(), targetChannel)
+              .catchError((_) {}),
+        );
+      }
+      log('Upload cancelled: $targetPath');
+      res.statusCode = 499;
+      await res.close();
     } catch (e) {
       await currentUpload?.cancel();
       if (parts.isNotEmpty) {
@@ -700,6 +699,7 @@ class WebDavServer {
       }
       rethrow;
     } finally {
+      _transferControls.remove(transfer.id);
       _untrackTransfer(transfer);
     }
   }
